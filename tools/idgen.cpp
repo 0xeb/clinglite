@@ -91,7 +91,7 @@ int main(int argc, char** argv) {
 
     std::vector<std::string> identifiers;
 
-    // ── AST declarations from headers ───────────────────────────────────
+    // -- AST declarations from headers -----------------------------------
     if (!headers.empty()) {
         clinglite::Environment env(argv[0]);
 
@@ -122,7 +122,7 @@ int main(int argc, char** argv) {
         identifiers.insert(identifiers.end(), decls.begin(), decls.end());
     }
 
-    // ── Library exports ─────────────────────────────────────────────────
+    // -- Library exports -------------------------------------------------
     for (const auto& lib : libs) {
         auto exports = clinglite::Interpreter::enumerateLibraryExports(lib);
         fprintf(stderr, "Exports from %s: %zu symbols\n",
@@ -130,7 +130,7 @@ int main(int argc, char** argv) {
         identifiers.insert(identifiers.end(), exports.begin(), exports.end());
     }
 
-    // ── Write output ────────────────────────────────────────────────────
+    // -- Write output ----------------------------------------------------
     FILE* out = fopen(outputPath.c_str(), "w");
     if (!out) {
         fprintf(stderr, "Error: cannot open %s for writing\n",

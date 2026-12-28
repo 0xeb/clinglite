@@ -16,21 +16,21 @@ using namespace nb::literals;
 NB_MODULE(_core, m) {
     m.doc() = "clinglite -- Python bindings for the clinglite C++ interpreter library";
 
-    // ── ExecResult ──────────────────────────────────────────────────────────
+    // -- ExecResult ----------------------------------------------------------
 
     nb::enum_<clinglite::ExecResult>(m, "ExecResult")
         .value("Success", clinglite::ExecResult::Success)
         .value("Failure", clinglite::ExecResult::Failure)
         .value("MoreInputExpected", clinglite::ExecResult::MoreInputExpected);
 
-    // ── EntrypointArgStyle ──────────────────────────────────────────────────
+    // -- EntrypointArgStyle --------------------------------------------------
 
     nb::enum_<clinglite::EntrypointArgStyle>(m, "EntrypointArgStyle")
         .value("MutableArgv", clinglite::EntrypointArgStyle::MutableArgv)
         .value("ConstArgv", clinglite::EntrypointArgStyle::ConstArgv)
         .value("NoArgs", clinglite::EntrypointArgStyle::NoArgs);
 
-    // ── Environment ─────────────────────────────────────────────────────────
+    // -- Environment ---------------------------------------------------------
 
     nb::class_<clinglite::Environment>(m, "Environment",
         "Global LLVM/Cling lifecycle manager. Create once before any Interpreter.")
@@ -44,7 +44,7 @@ NB_MODULE(_core, m) {
         }, nb::rv_policy::reference)
         .def("__exit__", [](clinglite::Environment &, nb::args) {});
 
-    // ── Value ───────────────────────────────────────────────────────────────
+    // -- Value ---------------------------------------------------------------
 
     nb::class_<clinglite::Value>(m, "Value",
         "Wraps a Cling value with type-safe extraction.")
@@ -79,7 +79,7 @@ NB_MODULE(_core, m) {
             return v.hasValue() && v.asInt() != 0;
         });
 
-    // ── Options ─────────────────────────────────────────────────────────────
+    // -- Options -------------------------------------------------------------
 
     nb::class_<clinglite::Options>(m, "Options", "Interpreter configuration.")
         .def(nb::init<>())
@@ -94,7 +94,7 @@ NB_MODULE(_core, m) {
         .def_rw("pch_path", &clinglite::Options::pchPath,
                 "Pre-compiled header file path.");
 
-    // ── CompletionResult ────────────────────────────────────────────────────
+    // -- CompletionResult ----------------------------------------------------
 
     nb::class_<clinglite::CompletionResult>(m, "CompletionResult",
         "Code completion result with context.")
@@ -104,7 +104,7 @@ NB_MODULE(_core, m) {
         .def_ro("match_start", &clinglite::CompletionResult::matchStart)
         .def_ro("match_end", &clinglite::CompletionResult::matchEnd);
 
-    // ── Interpreter ─────────────────────────────────────────────────────────
+    // -- Interpreter ---------------------------------------------------------
 
     nb::class_<clinglite::Interpreter>(m, "Interpreter",
         "Independent C++ interpreter session.")
@@ -247,7 +247,7 @@ NB_MODULE(_core, m) {
                     "library_path"_a,
                     "Enumerate exported symbols from a shared library.");
 
-    // ── Session ─────────────────────────────────────────────────────────────
+    // -- Session -------------------------------------------------------------
 
     nb::class_<clinglite::Session>(m, "Session",
         "Higher-level wrapper with error capture and crash recovery.")
@@ -288,7 +288,7 @@ NB_MODULE(_core, m) {
         .def_prop_ro("interp", &clinglite::Session::interp,
                      nb::rv_policy::reference);
 
-    // ── EntrypointCandidate ─────────────────────────────────────────────────
+    // -- EntrypointCandidate -------------------------------------------------
 
     nb::class_<clinglite::EntrypointCandidate>(m, "EntrypointCandidate",
         "Entrypoint probe descriptor for script execution.")
@@ -299,7 +299,7 @@ NB_MODULE(_core, m) {
         .def_rw("arg_style", &clinglite::EntrypointCandidate::argStyle)
         .def_rw("returns_value", &clinglite::EntrypointCandidate::returnsValue);
 
-    // ── FileExecOptions ─────────────────────────────────────────────────────
+    // -- FileExecOptions -----------------------------------------------------
 
     nb::class_<clinglite::FileExecOptions>(m, "FileExecOptions",
         "Options for script file execution.")
@@ -308,7 +308,7 @@ NB_MODULE(_core, m) {
         .def_rw("entrypoint_groups", &clinglite::FileExecOptions::entrypointGroups)
         .def_rw("allow_no_entrypoint", &clinglite::FileExecOptions::allowNoEntrypoint);
 
-    // ── ScriptRunnerStatus ──────────────────────────────────────────────────
+    // -- ScriptRunnerStatus --------------------------------------------------
 
     nb::class_<clinglite::ScriptRunnerStatus>(m, "ScriptRunnerStatus",
         "Snapshot of script runner state.")
@@ -318,7 +318,7 @@ NB_MODULE(_core, m) {
         .def_ro("last_entrypoint_chosen", &clinglite::ScriptRunnerStatus::lastEntrypointChosen)
         .def_ro("last_error", &clinglite::ScriptRunnerStatus::lastError);
 
-    // ── ScriptRunner ────────────────────────────────────────────────────────
+    // -- ScriptRunner --------------------------------------------------------
 
     nb::class_<clinglite::ScriptRunner>(m, "ScriptRunner",
         "Loads and executes C++ script files with namespace isolation.")
@@ -362,7 +362,7 @@ NB_MODULE(_core, m) {
         .def_prop_ro("session", &clinglite::ScriptRunner::session,
                      nb::rv_policy::reference);
 
-    // ── Free functions ──────────────────────────────────────────────────────
+    // -- Free functions ------------------------------------------------------
 
     m.def("standard_main_candidates", &clinglite::standardMainCandidates,
           "Return standard main() entrypoint candidates.");

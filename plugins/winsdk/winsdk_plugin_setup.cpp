@@ -9,13 +9,21 @@
 
 void winsdk_plugin_setup(clinglite::Interpreter& interp, clinglite::PluginSetupOptions& /*opts*/) {
     // Undo macro poisoning (harmless no-op if not poisoned)
-    clinglite::undoProhPoisoning(interp);
+    clinglite::undoStdMacroPoisoning(interp);
+
+    // Prevent windows.h from defining min/max macros that break the STL
+    // (e.g. std::numeric_limits<int>::max()).
+    interp.execute("#define NOMINMAX");
 
     // Include Windows SDK headers — hits include guards if already in PCH.
+    // winsock2.h + ws2tcpip.h MUST come before windows.h to prevent
+    // the classic winsock.h vs winsock2.h redefinition conflict.
+    // windows.h includes winsock.h by default; winsock2.h defines
+    // _WINSOCKAPI_ which suppresses that.
     static const char* headers[] = {
-        "windows.h",
         "winsock2.h",
         "ws2tcpip.h",
+        "windows.h",
         "shlwapi.h",
         "dbghelp.h",
         "tlhelp32.h",

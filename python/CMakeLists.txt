@@ -48,7 +48,11 @@ else()
   target_compile_options(_core PRIVATE -frtti)
 endif()
 
-# Output the .so/.pyd into the clinglite/ package directory for in-tree import
+# Output the .so/.pyd into the clinglite/ package directory for in-tree import.
+# MSVC multi-config generators (Visual Studio) append a config subdirectory
+# unless per-config properties are set explicitly.
 set_target_properties(_core PROPERTIES
   LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}/clinglite"
+  LIBRARY_OUTPUT_DIRECTORY_RELEASE "${CMAKE_CURRENT_SOURCE_DIR}/clinglite"
+  LIBRARY_OUTPUT_DIRECTORY_DEBUG "${CMAKE_CURRENT_SOURCE_DIR}/clinglite"
 )

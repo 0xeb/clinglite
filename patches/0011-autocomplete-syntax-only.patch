@@ -1,0 +1,16 @@
+diff --git a/lib/Interpreter/CIFactory.cpp b/lib/Interpreter/CIFactory.cpp
+index fecd1c74..45d80a34 100644
+--- a/lib/Interpreter/CIFactory.cpp
++++ b/lib/Interpreter/CIFactory.cpp
+@@ -1495,6 +1495,11 @@ namespace {
+     }
+ 
+     if (AutoComplete) {
++      // Code completion only parses: without -fsyntax-only the driver plans a
++      // compile + link and asks for a temporary object file named after the
++      // dummy input below, which is not a valid file name on Windows
++      // ("error: unable to make temporary file: invalid argument").
++      argvCompile.push_back("-fsyntax-only");
+       // Put a dummy C++ file on to ensure there's at least one compile job for
+       // the driver to construct.
+       argvCompile.push_back("<<< cling interactive line includer >>>");

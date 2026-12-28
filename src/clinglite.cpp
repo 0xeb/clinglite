@@ -22,6 +22,10 @@
 #include "clang/AST/DeclCXX.h"
 #include "clang/Serialization/ASTWriter.h"
 #include "clang/Serialization/InMemoryModuleCache.h"
+#include "llvm/Config/llvm-config.h"
+#if LLVM_VERSION_MAJOR >= 21
+#include "clang/Serialization/ModuleCache.h"
+#endif
 #include "llvm/Bitstream/BitstreamWriter.h"
 #include "llvm/Object/Binary.h"
 #include "llvm/Object/ELFObjectFile.h"
@@ -34,19 +38,36 @@
 #include "llvm/Support/raw_ostream.h"
 
 #include <cassert>
+#include <cctype>
 #include <cstdio>
 #include <fstream>
 #include <mutex>
 #include <sstream>
+#include <new>
 #include <stdexcept>
+#include <unordered_map>
+
+// STL functions no MSVC runtime DLL exports (std::_Facet_Register for
+// std::cout, _Thrd_sleep_for for std::this_thread::sleep_for, the vectorized
+// algorithms, ...): export them from the image linking clinglite, so that
+// JIT-compiled code can resolve them. The list is generated from the MSVC
+// toolset's msvcprt.lib.
+#include "msvc_jit_exports.inc"
 
 #ifdef _WIN32
 #include <windows.h>
 #endif
 
+// Defined in cling's ValuePrinter.cpp; yields the "(type)" prefix of a value.
+namespace cling {
+namespace valuePrinterInternal {
+std::string printTypeInternal(const Value& V);
+} // namespace valuePrinterInternal
+} // namespace cling
+
 namespace clinglite {
 
-// ── Helpers ─────────────────────────────────────────────────────────────────
+// -- Helpers -----------------------------------------------------------------
 
 static ExecResult mapResult(cling::Interpreter::CompilationResult cr) {
     switch (cr) {
@@ -56,7 +77,7 @@ static ExecResult mapResult(cling::Interpreter::CompilationResult cr) {
     }
 }
 
-// ── CallbackOStream ─────────────────────────────────────────────────────────
+// -- CallbackOStream ---------------------------------------------------------
 // Custom raw_ostream that forwards output to an OutputCallback.
 
 class CallbackOStream : public llvm::raw_ostream {
@@ -80,7 +101,7 @@ private:
     OutputCallback m_cb;
 };
 
-// ── Environment::Impl ───────────────────────────────────────────────────────
+// -- Environment::Impl -------------------------------------------------------
 
 struct Environment::Impl {
     llvm::llvm_shutdown_obj shutdownTrigger;
@@ -119,7 +140,7 @@ std::string Environment::version() {
     return cling::Interpreter::getVersion();
 }
 
-// ── Value::Impl ─────────────────────────────────────────────────────────────
+// -- Value::Impl -------------------------------------------------------------
 
 struct Value::Impl {
     cling::Value val;
@@ -160,10 +181,43 @@ std::string Value::toString() const {
     return buf;
 }
 
+ValueKind Value::kind() const {
+    const cling::Value& v = m_impl->val;
+    if (!v.isValid())
+        return ValueKind::Invalid;
+    if (v.isVoid())
+        return ValueKind::Void;
+    clang::QualType qt = v.getType().getCanonicalType();
+    const clang::Type* t = qt.getTypePtr();
+    if (t->isBooleanType())
+        return ValueKind::Bool;
+    if (t->isAnyCharacterType())
+        return ValueKind::Char;
+    if (t->isEnumeralType())
+        return ValueKind::Enum;
+    if (t->isIntegerType()) {
+        if (v.getASTContext().getTypeSize(qt) > 64)
+            return ValueKind::Other;
+        return t->isSignedIntegerType() ? ValueKind::SignedInteger
+                                        : ValueKind::UnsignedInteger;
+    }
+    if (t->isRealFloatingType())
+        return ValueKind::Floating;
+    if (t->isPointerType() || t->isMemberPointerType() || t->isNullPtrType())
+        return ValueKind::Pointer;
+    return ValueKind::Other;
+}
+
+std::string Value::printedType() const {
+    if (!m_impl->val.isValid())
+        return std::string();
+    return ::cling::valuePrinterInternal::printTypeInternal(m_impl->val);
+}
+
 void* Value::nativeHandle() { return &m_impl->val; }
 const void* Value::nativeHandle() const { return &m_impl->val; }
 
-// ── Interpreter::Impl ───────────────────────────────────────────────────────
+// -- Interpreter::Impl -------------------------------------------------------
 
 struct Interpreter::Impl {
     // Storage for argv strings — must outlive cling::Interpreter
@@ -179,6 +233,7 @@ struct Interpreter::Impl {
 
     OutputCallback outputCb;
     OutputCallback errorCb;
+    std::shared_ptr<DisplayCallback> displayCb;
 
     bool valid = false;
 
@@ -224,7 +279,7 @@ struct Interpreter::Impl {
             llvmDirStorage = CLINGLITE_DEFAULT_CLING_DIR;
 #endif
 
-        // ── Runtime headers: source-first mode ─────────────────────────
+        // -- Runtime headers: source-first mode -------------------------
         if (!llvmDirStorage.empty()) {
             argStorage.push_back("-I" + llvmDirStorage + "/include");
         }
@@ -242,7 +297,7 @@ struct Interpreter::Impl {
         argStorage.push_back(CLINGLITE_DEFAULT_RESOURCE_DIR);
 #endif
 
-        // ── PCH handling (file-based) ────────────────────────────────────
+        // -- PCH handling (file-based) ------------------------------------
         if (!opts.pchPath.empty()) {
             resolvedPchPath = opts.pchPath;
             argStorage.push_back("-include-pch");
@@ -277,16 +332,109 @@ struct Interpreter::Impl {
     }
 };
 
+#if defined(_WIN32) && defined(CLINGLITE_MSVC_TOOLS_DIR)
+// Cling takes its MSVC headers from VCToolsInstallDir if set, else from the
+// newest Visual Studio it finds. JIT code must use the STL headers of the
+// toolset the host was built with: newer headers call STL functions the host's
+// STL doesn't have (e.g. __std_min_element_4i), and the STL ABI must match.
+// So, unless the environment already chose a toolset, point Cling at ours.
+static void pinMsvcToolsetForJit() {
+    if (GetEnvironmentVariableA("VCToolsInstallDir", nullptr, 0) != 0)
+        return;  // already set (developer prompt, or the host chose)
+    std::string dir = CLINGLITE_MSVC_TOOLS_DIR;
+    for (char& c : dir)
+        if (c == '/') c = '\\';
+    if (GetFileAttributesA((dir + "\\include").c_str()) == INVALID_FILE_ATTRIBUTES)
+        return;  // toolset no longer installed: leave Cling's own choice
+    dir += "\\";
+    _putenv_s("VCToolsInstallDir", dir.c_str());  // the CRT env Cling's getenv reads
+}
+#endif
+
 Interpreter::Interpreter(const Options& opts)
     : m_impl(std::make_unique<Impl>()) {
+#if defined(_WIN32) && defined(CLINGLITE_MSVC_TOOLS_DIR)
+    pinMsvcToolsetForJit();
+#endif
     m_impl->init(opts);
 }
 
-Interpreter::~Interpreter() = default;
+// -- Display callback registry ------------------------------------------------
+// cling::Value::dump() consults one process-wide hook; route each value to the
+// callback registered for the cling::Interpreter that produced it.
+
+namespace {
+std::mutex& displayMutex() {
+    static std::mutex m;
+    return m;
+}
+std::unordered_map<const cling::Interpreter*, std::shared_ptr<DisplayCallback>>&
+displayRegistry() {
+    static std::unordered_map<const cling::Interpreter*,
+                              std::shared_ptr<DisplayCallback>> r;
+    return r;
+}
+
+bool displayTrampoline(const cling::Value& V, llvm::raw_ostream& Out) {
+    std::shared_ptr<DisplayCallback> cb;
+    {
+        std::lock_guard<std::mutex> lock(displayMutex());
+        auto it = displayRegistry().find(V.getInterpreter());
+        if (it == displayRegistry().end())
+            return false;
+        cb = it->second;
+    }
+    if (!cb || !*cb)
+        return false;
+    // cling::Value has no assignment operators: copy-construct in place.
+    Value wrapped;
+    auto* slot = static_cast<cling::Value*>(wrapped.nativeHandle());
+    slot->~Value();
+    new (slot) cling::Value(V);
+    std::string text;
+    bool handled = false;
+    try {
+        handled = (*cb)(wrapped, text);
+    } catch (...) {
+        handled = false;
+    }
+    if (!handled)
+        return false;
+    Out << text << '\n';
+    Out.flush();
+    return true;
+}
+} // namespace
+
+void Interpreter::setDisplayCallback(DisplayCallback cb) {
+    if (!m_impl->valid || !m_impl->interp)
+        return;
+    const cling::Interpreter* key = m_impl->interp.get();
+    std::lock_guard<std::mutex> lock(displayMutex());
+    if (cb) {
+        m_impl->displayCb = std::make_shared<DisplayCallback>(std::move(cb));
+        displayRegistry()[key] = m_impl->displayCb;
+        static bool installed = false;
+        if (!installed) {
+            cling::Value::setDisplayHook(&displayTrampoline);
+            installed = true;
+        }
+    } else {
+        m_impl->displayCb.reset();
+        displayRegistry().erase(key);
+    }
+}
+
+Interpreter::~Interpreter() {
+    if (m_impl && m_impl->interp) {
+        std::lock_guard<std::mutex> lock(displayMutex());
+        displayRegistry().erase(m_impl->interp.get());
+    }
+}
 
 bool Interpreter::isValid() const { return m_impl->valid; }
 
-// ── Code execution ──────────────────────────────────────────────────────────
+// -- Code execution ----------------------------------------------------------
 
 ExecResult Interpreter::execute(const std::string& code) {
     if (!m_impl->valid) return ExecResult::Failure;
@@ -339,7 +487,7 @@ ExecResult Interpreter::executeSafe(const std::string& code, Value& result,
     return res;
 }
 
-// ── Headers & includes ──────────────────────────────────────────────────────
+// -- Headers & includes ------------------------------------------------------
 
 void Interpreter::addIncludePath(const std::string& path) {
     if (m_impl->valid)
@@ -352,7 +500,7 @@ bool Interpreter::includeHeader(const std::string& header) {
     return m_impl->interp->process(code) == cling::Interpreter::kSuccess;
 }
 
-// ── File loading ────────────────────────────────────────────────────────────
+// -- File loading ------------------------------------------------------------
 
 ExecResult Interpreter::loadFile(const std::string& path,
                                  std::string* errbuf) {
@@ -411,7 +559,7 @@ ExecResult Interpreter::loadFile(const std::string& path,
     return mapResult(cr);
 }
 
-// ── Virtual filesystem ──────────────────────────────────────────────────────
+// -- Virtual filesystem ------------------------------------------------------
 
 void Interpreter::addVirtualFile(const std::string& path,
                                  const std::string& content) {
@@ -426,15 +574,48 @@ void Interpreter::addVirtualFile(const std::string& path,
     SM.overrideFileContents(FERef, std::move(Buf));
 }
 
-// ── Libraries ───────────────────────────────────────────────────────────────
+// -- Libraries ---------------------------------------------------------------
+
+#ifdef _WIN32
+// A bare VC++/UCRT runtime name (as passed by the plugins, the injectable
+// server and IDAC++) goes through the normal DLL search, where a copy in an
+// application directory on PATH (a JDK ships its own ucrtbase.dll) can win
+// over System32's. JIT code must use the system runtime: map such names to
+// the System32 file when it exists.
+static std::string systemRuntimePath(const std::string& path) {
+    if (path.find_first_of("/\\:") != std::string::npos)
+        return path;  // explicit location: leave it
+    std::string lower;
+    for (char c : path)
+        lower += static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    static const char* const runtimes[] = {
+        "ucrtbase.dll", "vcruntime140.dll", "vcruntime140_1.dll",
+        "msvcp140.dll", "msvcp140_1.dll", "msvcp140_2.dll", "concrt140.dll"};
+    bool isRuntime = false;
+    for (const char* r : runtimes)
+        if (lower == r) { isRuntime = true; break; }
+    if (!isRuntime)
+        return path;
+    char dir[MAX_PATH];
+    UINT n = GetSystemDirectoryA(dir, MAX_PATH);
+    if (n == 0 || n >= MAX_PATH)
+        return path;
+    std::string full = std::string(dir, n) + "\\" + path;
+    return GetFileAttributesA(full.c_str()) != INVALID_FILE_ATTRIBUTES ? full : path;
+}
+#endif
 
 ExecResult Interpreter::loadLibrary(const std::string& path) {
     if (!m_impl->valid) return ExecResult::Failure;
+#ifdef _WIN32
+    auto cr = m_impl->interp->loadLibrary(systemRuntimePath(path));
+#else
     auto cr = m_impl->interp->loadLibrary(path);
+#endif
     return mapResult(cr);
 }
 
-// ── REPL / MetaProcessor ────────────────────────────────────────────────────
+// -- REPL / MetaProcessor ----------------------------------------------------
 
 int Interpreter::processLine(const std::string& line,
                              ExecResult* result,
@@ -472,7 +653,7 @@ void Interpreter::cancelContinuation() {
     m_impl->rebuildMeta();
 }
 
-// ── Symbol lookup ────────────────────────────────────────────────────────────
+// -- Symbol lookup ------------------------------------------------------------
 
 void* Interpreter::getSymbolAddress(const std::string& mangledName,
                                     bool* fromJIT) {
@@ -480,7 +661,7 @@ void* Interpreter::getSymbolAddress(const std::string& mangledName,
     return m_impl->interp->getAddressOfGlobal(mangledName, fromJIT);
 }
 
-// ── Code completion ─────────────────────────────────────────────────────────
+// -- Code completion ---------------------------------------------------------
 
 std::vector<std::string> Interpreter::codeComplete(const std::string& line,
                                                    size_t& cursor) {
@@ -531,7 +712,7 @@ CompletionResult Interpreter::codeCompleteWithContext(const std::string& line,
     return result;
 }
 
-// ── Undo / rollback ─────────────────────────────────────────────────────────
+// -- Undo / rollback ---------------------------------------------------------
 
 unsigned Interpreter::undo(unsigned n) {
     if (!m_impl->valid || n == 0) return 0;
@@ -568,7 +749,7 @@ unsigned Interpreter::undoableCount() const {
     return count;
 }
 
-// ── Output capture ──────────────────────────────────────────────────────────
+// -- Output capture ----------------------------------------------------------
 
 void Interpreter::setOutputCallback(OutputCallback cb) {
     m_impl->outputCb = std::move(cb);
@@ -579,6 +760,10 @@ void Interpreter::setOutputCallback(OutputCallback cb) {
     // the MetaProcessor's stream and goes to std::cout.
     cling::setOuts(m_impl->outStream->hasCb()
                        ? m_impl->outStream.get() : nullptr);
+}
+
+OutputCallback Interpreter::getOutputCallback() const {
+    return m_impl->outputCb;
 }
 
 OutputCallback Interpreter::getErrorCallback() const {
@@ -595,14 +780,24 @@ void Interpreter::setErrorCallback(OutputCallback cb) {
         // Use Cling's replaceDiagnosticConsumer (sets the target on the
         // FilteringDiagConsumer, preserving Cling's diagnostic filtering).
         auto* cbStream = new CallbackOStream(m_impl->errorCb);
-        m_impl->errStream.reset(cbStream);
 
         auto& CI = *m_impl->interp->getCI();
         auto& DE = CI.getDiagnostics();
+#if LLVM_VERSION_MAJOR >= 21
+        // LLVM 21+: DiagnosticOptions is passed by reference.
+        auto* printer = new clang::TextDiagnosticPrinter(
+            *cbStream, DE.getDiagnosticOptions(), /*OwnsStream=*/false);
+#else
         auto* printer = new clang::TextDiagnosticPrinter(
             *cbStream, &DE.getDiagnosticOptions(), /*OwnsStream=*/false);
+#endif
         printer->BeginSourceFile(CI.getLangOpts(), &CI.getPreprocessor());
+        // Replacing deletes the previous printer, whose TextDiagnostic owns a
+        // formatted_raw_ostream wrapping the previous stream; its destructor
+        // (releaseStream) calls into that stream. So free the previous
+        // stream only after the replacement (use-after-free otherwise).
         m_impl->interp->replaceDiagnosticConsumer(printer, /*Own=*/true);
+        m_impl->errStream.reset(cbStream);
     } else {
         // Restore default: remove replacement, diagnostics go to original consumer
         m_impl->interp->replaceDiagnosticConsumer(nullptr);
@@ -610,19 +805,42 @@ void Interpreter::setErrorCallback(OutputCallback cb) {
     }
 }
 
-// ── PCH generation ──────────────────────────────────────────────────────────
+// -- PCH generation ----------------------------------------------------------
 
 bool Interpreter::generatePCH(const std::string& outputPath) {
     if (!m_impl->valid) return false;
 
     auto* clingInterp = m_impl->interp.get();
+    // A PCH must come from an interpreter created with "-noruntime". Otherwise
+    // it contains Cling's runtime (gCling, the atexit/_onexit overrides, ...),
+    // which the interpreter loading it declares again: "redefinition of
+    // 'gCling'" at startup, after which even `int x = 1;` fails to execute.
+    if (!clingInterp->getOptions().NoRuntime) {
+        const std::string msg =
+            "clinglite: generatePCH refused: create the generating interpreter "
+            "with \"-noruntime\" (Options::args); a PCH that contains Cling's "
+            "runtime makes the interpreter loading it unusable\n";
+        if (m_impl->errorCb)
+            m_impl->errorCb(msg);
+        else
+            llvm::errs() << msg;
+        return false;
+    }
     auto& CI = *clingInterp->getCI();
 
     llvm::SmallVector<char, 256 * 1024> pchBuffer;
     llvm::BitstreamWriter stream(pchBuffer);
+#if LLVM_VERSION_MAJOR >= 21
+    // LLVM 21+: ASTWriter takes a ModuleCache and the CodeGenOptions
+    // (same pattern as clang's ASTUnit::serialize).
+    std::shared_ptr<clang::ModuleCache> moduleCache =
+        clang::createCrossProcessModuleCache();
+    clang::ASTWriter writer(stream, pchBuffer, *moduleCache,
+                            CI.getCodeGenOpts(), /*Extensions=*/{});
+#else
     clang::InMemoryModuleCache moduleCache;
-
     clang::ASTWriter writer(stream, pchBuffer, moduleCache, /*Extensions=*/{});
+#endif
     writer.WriteAST(&clingInterp->getSema(), outputPath,
                     /*WritingModule=*/nullptr, /*isysroot=*/"",
                     /*ShouldCacheASTInMemory=*/false);
@@ -637,7 +855,7 @@ bool Interpreter::generatePCH(const std::string& outputPath) {
     return true;
 }
 
-// ── Declaration enumeration ──────────────────────────────────────────────────
+// -- Declaration enumeration --------------------------------------------------
 
 std::vector<std::string> Interpreter::enumerateDeclarations(
     const std::string& sourceFilter) {
@@ -756,13 +974,13 @@ std::vector<std::string> Interpreter::enumerateLibraryExports(
     return result;
 }
 
-// ── Escape hatch ────────────────────────────────────────────────────────────
+// -- Escape hatch ------------------------------------------------------------
 
 void* Interpreter::nativeHandle() {
     return m_impl->valid ? m_impl->interp.get() : nullptr;
 }
 
-// ── Session::Impl ────────────────────────────────────────────────────────────
+// -- Session::Impl ------------------------------------------------------------
 
 struct Session::Impl {
     Interpreter* interp;
@@ -893,7 +1111,7 @@ Interpreter* Session::interp() const {
     return m_impl->interp;
 }
 
-// ── ScriptRunner ────────────────────────────────────────────────────────────
+// -- ScriptRunner ------------------------------------------------------------
 
 struct ScriptRunner::Impl {
     Session* session;
@@ -1180,7 +1398,7 @@ Session* ScriptRunner::session() const {
     return m_impl->session;
 }
 
-// ── Free functions ──────────────────────────────────────────────────────────
+// -- Free functions ----------------------------------------------------------
 
 std::vector<EntrypointCandidate> standardMainCandidates() {
     return {

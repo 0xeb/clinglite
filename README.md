@@ -2,7 +2,7 @@
 
 Embed a full C++ interpreter in your application with a single header.
 
-clinglite wraps [Cling](https://github.com/root-project/cling) — the interactive C++ interpreter developed at [CERN](https://root.cern/) for the [ROOT](https://root.cern/) data analysis framework — behind a clean API. Your code includes `<clinglite/clinglite.h>`, links `libclinglite`, and gets a C++ interpreter powered by Clang 20. No LLVM headers leak into your build.
+clinglite wraps [Cling](https://github.com/root-project/cling) — the interactive C++ interpreter developed at [CERN](https://root.cern/) for the [ROOT](https://root.cern/) data analysis framework — behind a clean API. Your code includes `<clinglite/clinglite.h>`, links `libclinglite`, and gets a C++ interpreter powered by Clang 22. No LLVM headers leak into your build.
 
 ```cpp
 #include <clinglite/clinglite.h>
@@ -56,8 +56,14 @@ Downstream consumers (like [idacpp](https://github.com/0xeb/idacpp)) can registe
 ## Quick start
 
 ```bash
-git clone --recurse-submodules --shallow-submodules https://github.com/0xeb/clinglite.git
+git clone https://github.com/0xeb/clinglite.git
 cd clinglite
+
+# If you already have cling-src and llvm-project checked out:
+export CLING_SRC_DIR=/path/to/cling-src
+export LLVM_SRC_DIR=/path/to/llvm-project/llvm
+# Otherwise, build_cling.py will offer to clone them for you.
+
 python scripts/build_cling.py -j $(nproc)    # build LLVM/Cling (~30-90 min, one-time)
 python scripts/build_clinglite.py             # build clinglite
 ./build-ninja-static/examples/basic           # run

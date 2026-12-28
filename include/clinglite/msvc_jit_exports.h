@@ -26,4 +26,5 @@
 #pragma comment(linker, "/EXPORT:_purecall")
 #pragma comment(linker, "/EXPORT:_CxxThrowException")
 #pragma comment(linker, "/EXPORT:__std_terminate")
+#pragma comment(linker, "/EXPORT:__isa_available,DATA")
 #endif

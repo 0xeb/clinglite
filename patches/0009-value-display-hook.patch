@@ -1,0 +1,37 @@
+diff --git a/include/cling/Interpreter/Value.h b/include/cling/Interpreter/Value.h
+index 65375856..69024fe0 100644
+--- a/include/cling/Interpreter/Value.h
++++ b/include/cling/Interpreter/Value.h
+@@ -305,6 +305,14 @@ namespace cling {
+     ///\endcode
+     void print(llvm::raw_ostream& Out, bool escape = false) const;
+     void dump(bool escape = true) const;
++
++    ///\brief Hook consulted by dump() (automatic value printing) before the
++    /// default printer. Return true if the value was displayed on Out; false
++    /// falls back to print(). Does not affect print() or explicit output.
++    typedef bool (*DisplayHook)(const Value& V, llvm::raw_ostream& Out);
++
++    ///\brief Install (or, with nullptr, remove) the process-wide display hook.
++    static void setDisplayHook(DisplayHook hook);
+   };
+ 
+   template <> inline void* Value::getAs() const {
+diff --git a/lib/Interpreter/Value.cpp b/lib/Interpreter/Value.cpp
+index 74f0557d..bb3dc72a 100644
+--- a/lib/Interpreter/Value.cpp
++++ b/lib/Interpreter/Value.cpp
+@@ -342,7 +342,13 @@ namespace cling {
+     Out << Type << ' ' << Val << '\n';
+   }
+ 
++  static Value::DisplayHook sDisplayHook = nullptr;
++
++  void Value::setDisplayHook(DisplayHook hook) { sDisplayHook = hook; }
++
+   void Value::dump(bool Escape) const {
++    if (sDisplayHook && sDisplayHook(*this, cling::outs()))
++      return;
+     print(cling::outs(), Escape);
+   }
+ } // end namespace cling

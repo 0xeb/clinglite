@@ -44,7 +44,7 @@ int main() {
         (std::filesystem::temp_directory_path() / "clinglite_test.pch").string();
     const char* pchPath = pchPathStr.c_str();
 
-    // ── Phase 1: Generate a PCH with some declarations ──────────────────
+    // -- Phase 1: Generate a PCH with some declarations ------------------
     {
         clinglite::Options opts;
         opts.args = {"pchgen", "-noruntime"};
@@ -77,7 +77,7 @@ int main() {
         }
     }
 
-    // ── Phase 2: Load the PCH in a new interpreter ──────────────────────
+    // -- Phase 2: Load the PCH in a new interpreter ----------------------
     {
         clinglite::Options opts;
         opts.args = {"pchuser"};
@@ -106,7 +106,7 @@ int main() {
             check(val.asInt() == 3, "phase 2: vector size == 3");
     }
 
-    // ── Cleanup ─────────────────────────────────────────────────────────
+    // -- Cleanup ---------------------------------------------------------
     unlink(pchPath);
 
     printf("\n%s (%d failure%s)\n",

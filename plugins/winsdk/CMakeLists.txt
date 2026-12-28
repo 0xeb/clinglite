@@ -15,15 +15,19 @@ endif()
 
 message(STATUS "winsdk plugin: enabled")
 
-# ── PCH bridge ───────────────────────────────────────────────────────────
-# Undo poison macros, then include Windows SDK headers.
+# -- PCH bridge -----------------------------------------------------------
+# Undo poison macros, then include Windows SDK headers. Mirrors
+# winsdk_plugin_setup.cpp: NOMINMAX, and winsock2.h/ws2tcpip.h BEFORE
+# windows.h (windows.h pulls in winsock.h otherwise, and winsock2.h then
+# fails with "redefinition of 'sockaddr'").
 clinglite_plugin_generate_pch_bridge(
     "${CMAKE_CURRENT_BINARY_DIR}/winsdk_pch_bridge.h"
     UNDEFS snprintf sprintf getenv
+    DEFINES NOMINMAX
     HEADERS
-        windows.h
         winsock2.h
         ws2tcpip.h
+        windows.h
         shlwapi.h
         dbghelp.h
         tlhelp32.h
@@ -34,7 +38,7 @@ clinglite_plugin_extend_pch(
     FLAGS "-I${CMAKE_CURRENT_BINARY_DIR}"
     HEADERS winsdk_pch_bridge.h)
 
-# ── Setup source ─────────────────────────────────────────────────────────
+# -- Setup source ---------------------------------------------------------
 add_library(winsdk_plugin_init OBJECT
     "${CMAKE_CURRENT_SOURCE_DIR}/winsdk_plugin_setup.cpp")
 # Include clinglite headers without linking (avoids circular dep since
@@ -46,7 +50,7 @@ if(MSVC)
     target_compile_options(winsdk_plugin_init PRIVATE /EHsc)
 endif()
 
-# ── Register ─────────────────────────────────────────────────────────────
+# -- Register -------------------------------------------------------------
 clinglite_register_plugin(winsdk
     winsdk_plugin_setup
     "${CMAKE_CURRENT_SOURCE_DIR}/winsdk_plugin_setup.h"

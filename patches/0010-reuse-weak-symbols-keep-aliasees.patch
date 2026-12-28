@@ -1,0 +1,41 @@
+diff --git a/lib/Interpreter/BackendPasses.cpp b/lib/Interpreter/BackendPasses.cpp
+index d3bfa5f2..9bd8a153 100644
+--- a/lib/Interpreter/BackendPasses.cpp
++++ b/lib/Interpreter/BackendPasses.cpp
+@@ -13,6 +13,7 @@
+ 
+ #include "cling/Utils/Platform.h"
+ 
++#include "llvm/ADT/SmallPtrSet.h"
+ #include "llvm/Analysis/InlineCost.h"
+ #include "llvm/Analysis/TargetLibraryInfo.h"
+ #include "llvm/Analysis/TargetTransformInfo.h"
+@@ -352,8 +353,17 @@ namespace {
+   class ReuseExistingWeakSymbols
+       : public PassInfoMixin<ReuseExistingWeakSymbols> {
+     cling::IncrementalJIT &m_JIT;
++    // Definitions that a GlobalAlias in the current module points at. They
++    // must stay definitions: on COFF an alias (e.g. MSVC's vector deleting
++    // destructor ??_E, emitted by Clang 22 as an alias of the scalar deleting
++    // destructor ??_G) is a weak external that has to resolve within the
++    // same object.
++    llvm::SmallPtrSet<const GlobalObject*, 8> m_Aliasees;
+ 
+     bool shouldRemoveGlobalDefinition(GlobalValue& GV) {
++      if (auto* GO = dyn_cast<GlobalObject>(&GV))
++        if (m_Aliasees.count(GO))
++          return false;
+       // Existing *weak* symbols can be re-used thanks to ODR.
+       llvm::GlobalValue::LinkageTypes LT = GV.getLinkage();
+       if (!GV.isDiscardableIfUnused(LT) || !GV.isWeakForLinker(LT))
+@@ -411,6 +421,10 @@ namespace {
+ 
+     PreservedAnalyses run(llvm::Module& M, ModuleAnalysisManager& AM) {
+       bool changed = false;
++      m_Aliasees.clear();
++      for (const GlobalAlias& GA : M.aliases())
++        if (const GlobalObject* GO = GA.getAliaseeObject())
++          m_Aliasees.insert(GO);
+       // FIXME: use SymbolLookupSet, rather than looking up symbol by symbol.
+       for (auto &&F: M)
+         changed |= runOnFunc(F);

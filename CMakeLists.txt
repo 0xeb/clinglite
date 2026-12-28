@@ -5,7 +5,7 @@
 # Requires a local Cling/LLVM build tree (from build-cling/, env var, or CMake var).
 
 cmake_minimum_required(VERSION 3.20)
-project(clinglite VERSION 0.0.3 LANGUAGES CXX)
+project(clinglite VERSION 0.0.4 LANGUAGES CXX)
 
 # LLVM/Cling libs are built Release (/MD). Force the same CRT for all build
 # types so Debug builds can link against them without LNK2038 errors.
@@ -18,7 +18,7 @@ endif()
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-# ── Locate a Cling build directory ──────────────────────────────────────────
+# -- Locate a Cling build directory ------------------------------------------
 # Priority: 1) -DCLING_BUILD_DIR  2) env CLING_BUILD_DIR  3) local build-cling/
 if(NOT CLING_BUILD_DIR)
   if(DEFINED ENV{CLING_BUILD_DIR})
@@ -51,7 +51,7 @@ foreach(_required lib include)
   endif()
 endforeach()
 
-# ── Detect actual library directory ────────────────────────────────────────
+# -- Detect actual library directory ----------------------------------------
 # Single-config generators (Ninja, Make) output directly to lib/.
 # Multi-config generators (VS) output to <config>/lib/.
 # Probe for whichever layout exists — no hardcoded config names.
@@ -65,30 +65,35 @@ foreach(_dir ${_config_lib_dirs})
 endforeach()
 message(STATUS "Cling library dir: ${_CLING_LIB_DIR}")
 
-# ── Source directories ──────────────────────────────────────────────────────
-# Primary: external/ submodules (standalone builds)
-# Fallback: ../ parent directories (monorepo builds)
+# -- Source directories ------------------------------------------------------
+# Priority: 1) -D flag  2) env var  3) deps/ (auto-cloned)  4) ../3rd_party/
 if(NOT CLING_SRC_DIR)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/cling-src/CMakeLists.txt")
-    set(CLING_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/cling-src")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../cling-src/CMakeLists.txt")
-    set(CLING_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../cling-src")
+  if(DEFINED ENV{CLING_SRC_DIR})
+    set(CLING_SRC_DIR "$ENV{CLING_SRC_DIR}")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/cling-src/CMakeLists.txt")
+    set(CLING_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/cling-src")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../3rd_party/cling-src/CMakeLists.txt")
+    set(CLING_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../3rd_party/cling-src")
   endif()
 endif()
 
 if(NOT LLVM_SRC_DIR)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/llvm-project/llvm/CMakeLists.txt")
-    set(LLVM_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/llvm-project/llvm")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../llvm-project/llvm/CMakeLists.txt")
-    set(LLVM_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../llvm-project/llvm")
+  if(DEFINED ENV{LLVM_SRC_DIR})
+    set(LLVM_SRC_DIR "$ENV{LLVM_SRC_DIR}")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/llvm-project/llvm/CMakeLists.txt")
+    set(LLVM_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/llvm-project/llvm")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../3rd_party/llvm-project/llvm/CMakeLists.txt")
+    set(LLVM_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../3rd_party/llvm-project/llvm")
   endif()
 endif()
 
 if(NOT CLANG_SRC_DIR)
-  if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/external/llvm-project/clang/CMakeLists.txt")
-    set(CLANG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/llvm-project/clang")
-  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../llvm-project/clang/CMakeLists.txt")
-    set(CLANG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../llvm-project/clang")
+  if(DEFINED ENV{CLANG_SRC_DIR})
+    set(CLANG_SRC_DIR "$ENV{CLANG_SRC_DIR}")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/deps/llvm-project/clang/CMakeLists.txt")
+    set(CLANG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/deps/llvm-project/clang")
+  elseif(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/../3rd_party/llvm-project/clang/CMakeLists.txt")
+    set(CLANG_SRC_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../3rd_party/llvm-project/clang")
   endif()
 endif()
 
@@ -96,13 +101,13 @@ foreach(_dir CLING_SRC_DIR LLVM_SRC_DIR CLANG_SRC_DIR)
   if(NOT ${_dir} OR NOT EXISTS "${${_dir}}")
     message(FATAL_ERROR
       "${_dir} not found. Either:\n"
-      "  - Clone with --recurse-submodules (populates external/)\n"
-      "  - Build from the monorepo (../ sibling dirs)\n"
-      "  - Pass -D${_dir}=<path> explicitly")
+      "  - Run: python scripts/build_cling.py (auto-clones into deps/)\n"
+      "  - Pass -D${_dir}=<path> explicitly\n"
+      "  - Set env ${_dir}=<path>")
   endif()
 endforeach()
 
-# ── Auto-apply required patches to cling-src ──────────────────────────────
+# -- Auto-apply required patches to cling-src ------------------------------
 # Runs apply_patches.py at configure time. Safe to run multiple times —
 # already-applied patches are silently skipped. Fails loudly on errors.
 find_package(Python3 COMPONENTS Interpreter QUIET)
@@ -126,7 +131,7 @@ if(Python3_EXECUTABLE)
   endif()
 endif()
 
-# ── Build type (SHARED or STATIC) ──────────────────────────────────────────
+# -- Build type (SHARED or STATIC) ------------------------------------------
 include(GenerateExportHeader)
 
 if(NOT DEFINED CLINGLITE_BUILD_SHARED)
@@ -189,7 +194,18 @@ if(CLING_BUILD_DIR)
     CLINGLITE_DEFAULT_CLING_DIR="${_cling_build_dir}")
 endif()
 
-# ── Compiler flags ──────────────────────────────────────────────────────────
+# MSVC: the toolset clinglite is built with (.../VC/Tools/MSVC/<ver>, from
+# cl.exe in <ver>/bin/Host*/<arch>). JIT code must use that toolset's STL
+# headers, matching the STL the host links; Cling would otherwise pick the
+# newest installed Visual Studio (see Interpreter::Interpreter).
+if(MSVC AND CMAKE_CXX_COMPILER MATCHES "[/\\\\]bin[/\\\\]Host[^/\\\\]+[/\\\\][^/\\\\]+[/\\\\]cl\\.exe$")
+  get_filename_component(_msvc_tools "${CMAKE_CXX_COMPILER}" DIRECTORY)  # <ver>/bin/Host*/<arch>
+  get_filename_component(_msvc_tools "${_msvc_tools}/../../.." ABSOLUTE)
+  file(TO_CMAKE_PATH "${_msvc_tools}" _msvc_tools)
+  target_compile_definitions(clinglite PRIVATE CLINGLITE_MSVC_TOOLS_DIR="${_msvc_tools}")
+endif()
+
+# -- Compiler flags ----------------------------------------------------------
 if(MSVC)
   target_compile_options(clinglite PRIVATE /GR- /EHsc)
 elseif(MINGW)
@@ -198,7 +214,7 @@ else()
   target_compile_options(clinglite PRIVATE -fno-rtti)
 endif()
 
-# ── PCH for faster builds ──────────────────────────────────────────────────
+# -- PCH for faster builds --------------------------------------------------
 if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.16)
   target_precompile_headers(clinglite PRIVATE
     <cling/Interpreter/Interpreter.h>
@@ -211,10 +227,10 @@ if(CMAKE_VERSION VERSION_GREATER_EQUAL 3.16)
   )
 endif()
 
-# ── Link directories ─────────────────────────────────────────────────────
+# -- Link directories -----------------------------------------------------
 target_link_directories(clinglite PUBLIC $<BUILD_INTERFACE:${_CLING_LIB_DIR}>)
 
-# ── Collect all libraries ────────────────────────────────────────────────
+# -- Collect all libraries ------------------------------------------------
 set(ALL_LIBS
   # Cling
   clingInterpreter clingMetaProcessor clingUserInterface clingUtils
@@ -223,7 +239,7 @@ set(ALL_LIBS
   clangFrontendTool clangFrontend clangDriver clangSerialization clangCodeGen
   clangParse clangSema clangAnalysis clangAST clangASTMatchers clangLex
   clangBasic clangEdit clangRewrite clangRewriteFrontend clangInterpreter
-  clangAPINotes clangSupport clangARCMigrate clangStaticAnalyzerFrontend
+  clangAPINotes clangSupport clangStaticAnalyzerFrontend
   clangStaticAnalyzerCheckers clangStaticAnalyzerCore clangCrossTU clangIndex
   clangFormat clangToolingInclusions clangToolingCore clangExtractAPI
   clangInstallAPI
@@ -258,30 +274,55 @@ elseif(CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
     LLVMX86Disassembler LLVMX86Info)
 endif()
 
+# Libraries split out in newer LLVM/Clang (21+): link them when present so
+# the same list works for LLVM 20 and LLVM 22 builds.
+foreach(_lib LLVMDebugInfoDWARFLowLevel LLVMFrontendDirective LLVMObjectYAML
+             LLVMPlugins clangOptions clangAnalysisLifetimeSafety)
+  if(EXISTS "${CLING_BUILD_DIR}/lib/${_lib}.lib"
+     OR EXISTS "${CLING_BUILD_DIR}/lib/lib${_lib}.a")
+    list(APPEND ALL_LIBS ${_lib})
+  endif()
+endforeach()
+
 # NVPTX (if built)
 if(EXISTS "${CLING_BUILD_DIR}/lib/libLLVMNVPTXCodeGen.a"
    OR EXISTS "${CLING_BUILD_DIR}/lib/LLVMNVPTXCodeGen.lib")
   list(APPEND ALL_LIBS LLVMNVPTXCodeGen LLVMNVPTXDesc LLVMNVPTXInfo)
 endif()
 
-# ── Link LLVM/Clang/Cling libs ──────────────────────────────────────────
+# Link the Cling/LLVM/Clang archives by full path when they exist, so the
+# build tool tracks them as dependencies: rebuilding a Cling library (e.g.
+# after changing a cling patch) then relinks everything that uses it.
+# ALL_LIBS keeps the plain names (used by the fat-static merge below).
+set(ALL_LIB_FILES "")
+foreach(_lib ${ALL_LIBS})
+  if(EXISTS "${_CLING_LIB_DIR}/${_lib}.lib")
+    list(APPEND ALL_LIB_FILES "${_CLING_LIB_DIR}/${_lib}.lib")
+  elseif(EXISTS "${_CLING_LIB_DIR}/lib${_lib}.a")
+    list(APPEND ALL_LIB_FILES "${_CLING_LIB_DIR}/lib${_lib}.a")
+  else()
+    list(APPEND ALL_LIB_FILES ${_lib})
+  endif()
+endforeach()
+
+# -- Link LLVM/Clang/Cling libs ------------------------------------------
 # Shared: all LLVM baked in, consumer just links clinglite.dll/.so
 # Static: consumer also needs the LLVM libs (unless fat-static)
 if(CLINGLITE_BUILD_SHARED)
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
-    target_link_libraries(clinglite PRIVATE -Wl,--start-group ${ALL_LIBS} -Wl,--end-group)
+    target_link_libraries(clinglite PRIVATE -Wl,--start-group ${ALL_LIB_FILES} -Wl,--end-group)
   else()
-    target_link_libraries(clinglite PRIVATE ${ALL_LIBS})
+    target_link_libraries(clinglite PRIVATE ${ALL_LIB_FILES})
   endif()
 else()
   if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang" AND NOT APPLE)
-    target_link_libraries(clinglite PUBLIC -Wl,--start-group ${ALL_LIBS} -Wl,--end-group)
+    target_link_libraries(clinglite PUBLIC -Wl,--start-group ${ALL_LIB_FILES} -Wl,--end-group)
   else()
-    target_link_libraries(clinglite PUBLIC ${ALL_LIBS})
+    target_link_libraries(clinglite PUBLIC ${ALL_LIB_FILES})
   endif()
 endif()
 
-# ── Platform system libraries ──────────────────────────────────────────────
+# -- Platform system libraries ----------------------------------------------
 if(WIN32)
   target_link_libraries(clinglite PUBLIC psapi shell32 ole32 uuid advapi32 ws2_32 ntdll version)
 elseif(APPLE)
@@ -313,7 +354,7 @@ if(ZLIB_LIB)
   target_link_libraries(clinglite PUBLIC ${ZLIB_LIB})
 endif()
 
-# ── Fat static library option ──────────────────────────────────────────────
+# -- Fat static library option ----------------------------------------------
 option(CLINGLITE_FAT_STATIC "Merge all LLVM/Cling libs into a single archive" OFF)
 
 if(CLINGLITE_FAT_STATIC AND NOT CLINGLITE_BUILD_SHARED)
@@ -354,14 +395,14 @@ if(CLINGLITE_FAT_STATIC AND NOT CLINGLITE_BUILD_SHARED)
   endif()
 endif()
 
-# ── PCH generator tool ──────────────────────────────────────────────────────
+# -- PCH generator tool ------------------------------------------------------
 add_executable(clinglite_pchgen tools/pchgen.cpp)
 target_link_libraries(clinglite_pchgen PRIVATE clinglite)
 if(CLINGLITE_BUILD_SHARED)
   # pchgen uses LLVM/Clang internals (ASTWriter, BitstreamWriter, Sema, etc.)
   # not exported from clinglite.dll — link the full static lib set directly.
   target_link_directories(clinglite_pchgen PRIVATE ${CLING_BUILD_DIR}/lib)
-  target_link_libraries(clinglite_pchgen PRIVATE ${ALL_LIBS})
+  target_link_libraries(clinglite_pchgen PRIVATE ${ALL_LIB_FILES})
 endif()
 target_include_directories(clinglite_pchgen PRIVATE
   ${CLING_SRC_DIR}/include
@@ -382,18 +423,18 @@ else()
   target_compile_options(clinglite_pchgen PRIVATE -fno-rtti)
 endif()
 
-# ── Identifier generator tool ──────────────────────────────────────────────
+# -- Identifier generator tool ----------------------------------------------
 add_executable(clinglite_idgen tools/idgen.cpp)
 target_link_libraries(clinglite_idgen PRIVATE clinglite)
 if(CLINGLITE_BUILD_SHARED)
   target_link_directories(clinglite_idgen PRIVATE ${CLING_BUILD_DIR}/lib)
-  target_link_libraries(clinglite_idgen PRIVATE ${ALL_LIBS})
+  target_link_libraries(clinglite_idgen PRIVATE ${ALL_LIB_FILES})
 endif()
 if(MSVC)
   target_compile_options(clinglite_idgen PRIVATE /EHsc)
 endif()
 
-# ── Detect Clang resource directory ─────────────────────────────────────────
+# -- Detect Clang resource directory -----------------------------------------
 if(NOT CLINGLITE_CLANG_BUILTIN_DIR)
   file(GLOB _clang_resource_dirs "${_CLING_LIB_DIR}/clang/*")
   foreach(_dir ${_clang_resource_dirs})
@@ -417,7 +458,7 @@ if(NOT CLINGLITE_CLANG_BUILTIN_DIR)
     " (set -DCLINGLITE_CLANG_BUILTIN_DIR=...)")
 endif()
 
-# ── Bake Clang resource dir path into clinglite ───────────────────────────
+# -- Bake Clang resource dir path into clinglite ---------------------------
 # Cling resolves lib/clang/<ver> relative to the binary. Instead of creating
 # symlinks or copying the resource dir into the build tree, we bake the
 # original path as a compile definition and pass -resource-dir to Cling.
@@ -429,7 +470,7 @@ if(CLINGLITE_CLANG_BUILTIN_DIR AND CLINGLITE_CLANG_RESOURCE_VERSION)
   message(STATUS "Clang resource dir: ${_res_dir}")
 endif()
 
-# ── Propagate key variables to parent scope ──────────────────────────────
+# -- Propagate key variables to parent scope ------------------------------
 # When included via add_subdirectory(), make discovery results available
 # to the consumer so it does not need to re-derive them.
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
@@ -437,23 +478,30 @@ if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(CLING_SRC_DIR                   "${CLING_SRC_DIR}"                   PARENT_SCOPE)
   set(CLINGLITE_CLANG_BUILTIN_DIR     "${CLINGLITE_CLANG_BUILTIN_DIR}"     PARENT_SCOPE)
   set(CLINGLITE_CLANG_RESOURCE_VERSION "${CLINGLITE_CLANG_RESOURCE_VERSION}" PARENT_SCOPE)
-  set(CLINGLITE_PLUGIN_PCH_FLAGS      "${CLINGLITE_PLUGIN_PCH_FLAGS}"      PARENT_SCOPE)
-  set(CLINGLITE_PLUGIN_PCH_HEADERS    "${CLINGLITE_PLUGIN_PCH_HEADERS}"    PARENT_SCOPE)
 endif()
 
-# ── Plugin system ──────────────────────────────────────────────────────────
+# -- Plugin system ----------------------------------------------------------
 # Always included — generates dispatch .cpp (empty if no plugins enabled).
 # Set CLINGLITE_BUILD_PLUGINS=OFF to skip plugin discovery.
 option(CLINGLITE_BUILD_PLUGINS "Build clinglite extension plugins" ON)
 add_subdirectory(plugins)
 
-# ── Examples ───────────────────────────────────────────────────────────────
+# Export this run's plugin PCH contributions to the consumer. This must come
+# after add_subdirectory(plugins): exporting earlier pushed the previous
+# configure's cache (empty on a fresh configure) as a normal variable that
+# hides the cache, so the consumer's PCH differed between configures.
+if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+  set(CLINGLITE_PLUGIN_PCH_FLAGS      "${CLINGLITE_PLUGIN_PCH_FLAGS}"      PARENT_SCOPE)
+  set(CLINGLITE_PLUGIN_PCH_HEADERS    "${CLINGLITE_PLUGIN_PCH_HEADERS}"    PARENT_SCOPE)
+endif()
+
+# -- Examples ---------------------------------------------------------------
 option(CLINGLITE_BUILD_EXAMPLES "Build example programs" ON)
 if(CLINGLITE_BUILD_EXAMPLES)
   add_subdirectory(examples)
 endif()
 
-# ── Python bindings (optional) ──────────────────────────────────────────────
+# -- Python bindings (optional) ----------------------------------------------
 option(CLINGLITE_BUILD_PYTHON "Build Python bindings (nanobind)" OFF)
 if(CLINGLITE_BUILD_PYTHON)
   find_package(Python COMPONENTS Interpreter Development.Module QUIET)

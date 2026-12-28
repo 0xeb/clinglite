@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <memory>
 #include <string>
 #include <vector>
@@ -17,7 +18,7 @@
 
 namespace clinglite {
 
-// ── Result of code execution ────────────────────────────────────────────────
+// -- Result of code execution ------------------------------------------------
 
 enum class ExecResult {
     Success,            // Code compiled and executed OK
@@ -25,7 +26,7 @@ enum class ExecResult {
     MoreInputExpected   // Incomplete input (missing closing brace, etc.)
 };
 
-// ── Code completion result ──────────────────────────────────────────────────
+// -- Code completion result --------------------------------------------------
 
 struct CompletionResult {
     std::vector<std::string> completions;  ///< candidate strings
@@ -34,11 +35,30 @@ struct CompletionResult {
     size_t matchEnd = 0;                    ///< byte offset where match ends (== cursor)
 };
 
-// ── Output callback type ────────────────────────────────────────────────────
+// -- Output callback type ----------------------------------------------------
 
 using OutputCallback = std::function<void(const std::string&)>;
 
-// ── Environment ─────────────────────────────────────────────────────────────
+// -- Value kind ----------------------------------------------------------------
+//
+// Classification of a Value's type. Typedefs (e.g. ea_t) resolve to their
+// canonical type. Bool, character types and enums are reported separately
+// from the integer kinds.
+
+enum class ValueKind {
+    Invalid,          // no type
+    Void,
+    Bool,
+    Char,             // char, signed/unsigned char, wchar_t, char8/16/32_t
+    SignedInteger,    // short .. long long (up to 64 bits)
+    UnsignedInteger,  // unsigned short .. unsigned long long (up to 64 bits)
+    Enum,
+    Floating,
+    Pointer,          // pointers, member pointers, nullptr_t
+    Other             // class types, arrays, references, wider integers, ...
+};
+
+// -- Environment -------------------------------------------------------------
 //
 // Global LLVM/Cling lifecycle manager. Created once, before any Interpreter.
 // Owns the LLVM shutdown trigger and crash recovery state.
@@ -66,7 +86,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-// ── Value ───────────────────────────────────────────────────────────────────
+// -- Value -------------------------------------------------------------------
 //
 // Wraps cling::Value. Type-safe extraction, no LLVM types exposed.
 
@@ -88,6 +108,9 @@ public:
     void*       asPtr() const;
     std::string toString() const;   // Cling's value printer -> string
 
+    ValueKind   kind() const;         // classification of the value's type
+    std::string printedType() const;  // Cling's type prefix, e.g. "(int)"
+
     /// Access the underlying cling::Value*.
     void* nativeHandle();
     const void* nativeHandle() const;
@@ -98,7 +121,12 @@ private:
     friend class Interpreter;
 };
 
-// ── Interpreter options ─────────────────────────────────────────────────────
+/// Display callback for automatic value printing. Return true and fill `text`
+/// (without a trailing newline) to replace Cling's output for this value;
+/// return false to keep Cling's default "(type) value" line.
+using DisplayCallback = std::function<bool(const Value& value, std::string& text)>;
+
+// -- Interpreter options -----------------------------------------------------
 
 struct Options {
     std::vector<std::string> args;           // argv[0] + any raw cling flags
@@ -116,13 +144,15 @@ struct Options {
     std::string pchPath;
 };
 
-// ── Interpreter ─────────────────────────────────────────────────────────────
+// -- Interpreter -------------------------------------------------------------
 //
 // Each instance is an independent C++ interpreter session with its own symbol
 // table, declarations, and state. Multiple Interpreters can coexist from the
 // same Environment.
 //
-// Not thread-safe. Each Interpreter must be used from a single thread.
+// Not thread-safe: never use one Interpreter from two threads at the same
+// time. Using it from different threads one at a time is fine when the caller
+// serializes access, for example with one lock.
 
 class CLINGLITE_API Interpreter {
 public:
@@ -135,7 +165,7 @@ public:
     /// Whether the interpreter initialized successfully.
     bool isValid() const;
 
-    // ── Code execution ──────────────────────────────────────────────────
+    // -- Code execution --------------------------------------------------
 
     /// Compile and run code.
     ExecResult execute(const std::string& code);
@@ -152,7 +182,7 @@ public:
     ExecResult executeSafe(const std::string& code, Value& result,
                            int* crashCode = nullptr);
 
-    // ── Headers & includes ──────────────────────────────────────────────
+    // -- Headers & includes ----------------------------------------------
 
     /// Add an -I search path.
     void addIncludePath(const std::string& path);
@@ -160,7 +190,7 @@ public:
     /// #include <header>. Returns true on success.
     bool includeHeader(const std::string& header);
 
-    // ── File loading ────────────────────────────────────────────────────
+    // -- File loading ----------------------------------------------------
 
     /// Load and execute a .cpp file.
     ExecResult loadFile(const std::string& path,
@@ -176,19 +206,22 @@ public:
     ExecResult loadFile(const std::string& path, const std::string& ns,
                         std::string* errbuf = nullptr);
 
-    // ── Virtual filesystem ──────────────────────────────────────────────
+    // -- Virtual filesystem ----------------------------------------------
 
     /// Register an in-memory file. #include will find it by path.
     /// Useful for embedding SDK headers without filesystem dependency.
     void addVirtualFile(const std::string& path,
                         const std::string& content);
 
-    // ── Libraries ───────────────────────────────────────────────────────
+    // -- Libraries -------------------------------------------------------
 
     /// Load a DLL/SO for JIT symbol resolution.
+    /// Windows: a bare VC++/UCRT runtime name ("ucrtbase.dll",
+    /// "vcruntime140.dll", "msvcp140.dll", ...) loads System32's copy when it
+    /// exists, never one found earlier on PATH.
     ExecResult loadLibrary(const std::string& path);
 
-    // ── REPL / MetaProcessor ────────────────────────────────────────────
+    // -- REPL / MetaProcessor --------------------------------------------
 
     /// Process one REPL line with crash recovery.
     /// Handles dot commands (.L, .x, .q, .help).
@@ -200,7 +233,7 @@ public:
     /// Reset multiline state.
     void cancelContinuation();
 
-    // ── Symbol lookup ────────────────────────────────────────────────────
+    // -- Symbol lookup ----------------------------------------------------
 
     /// Look up a global symbol by its (mangled) name.
     /// Returns its address, or nullptr if not found.
@@ -209,7 +242,7 @@ public:
     void* getSymbolAddress(const std::string& mangledName,
                            bool* fromJIT = nullptr);
 
-    // ── Code completion ─────────────────────────────────────────────────
+    // -- Code completion -------------------------------------------------
 
     /// Get code completions at cursor position in a partial line.
     /// cursor is in/out: on return, may be adjusted to the start of the
@@ -223,7 +256,7 @@ public:
     CompletionResult codeCompleteWithContext(const std::string& line,
                                             size_t cursor);
 
-    // ── Undo / rollback ─────────────────────────────────────────────────
+    // -- Undo / rollback -------------------------------------------------
 
     /// Undo the N most recent transactions. Returns how many were
     /// actually undone. The initial runtime transaction cannot be undone.
@@ -232,10 +265,13 @@ public:
     /// Number of undoable transactions (excludes runtime init).
     unsigned undoableCount() const;
 
-    // ── Output capture ──────────────────────────────────────────────────
+    // -- Output capture --------------------------------------------------
 
     /// Redirect interpreter output (value printing, etc.).
     void setOutputCallback(OutputCallback cb);
+
+    /// Get the current output callback (may be null).
+    OutputCallback getOutputCallback() const;
 
     /// Redirect diagnostics/errors.
     void setErrorCallback(OutputCallback cb);
@@ -243,14 +279,26 @@ public:
     /// Get the current error callback (may be null).
     OutputCallback getErrorCallback() const;
 
-    // ── PCH generation ────────────────────────────────────────────────
+    /// Intercept automatic value printing: the result shown when an
+    /// expression is entered without a trailing semicolon. Runs synchronously
+    /// while the value (and any temporary) is alive. Output goes through the
+    /// same stream as default value printing (so setOutputCallback still
+    /// captures it). Does not affect Value::toString(), execute() results or
+    /// explicit program output. Pass an empty callback to remove.
+    void setDisplayCallback(DisplayCallback cb);
+
+    // -- PCH generation ------------------------------------------------
 
     /// Serialize the current interpreter state (all included headers) to
     /// a pre-compiled header file. On subsequent runs, load with pchPath.
     /// Returns true on success.
+    /// The interpreter must have been created with "-noruntime" in
+    /// Options::args; otherwise this refuses (returns false and reports why
+    /// through the error callback or stderr): a PCH containing Cling's runtime
+    /// makes the interpreter that loads it unusable.
     bool generatePCH(const std::string& outputPath);
 
-    // ── Declaration enumeration ────────────────────────────────────────
+    // -- Declaration enumeration ----------------------------------------
 
     /// Enumerate all named declarations visible in the interpreter.
     /// If sourceFilter is non-empty, only include declarations whose
@@ -265,7 +313,7 @@ public:
     static std::vector<std::string> enumerateLibraryExports(
         const std::string& libraryPath);
 
-    // ── Escape hatch ────────────────────────────────────────────────────
+    // -- Escape hatch ----------------------------------------------------
 
     /// Raw cling::Interpreter* for advanced use.
     void* nativeHandle();
@@ -275,13 +323,13 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-// ── Session ─────────────────────────────────────────────────────────────────
+// -- Session -----------------------------------------------------------------
 //
 // Higher-level wrapper around Interpreter for common use patterns.
 // Provides error capture, crash recovery, and state management (.clear).
 // Suited for both snippet execution (eval_snippet) and REPL (cli_execute_line).
 //
-// Not thread-safe. Each Session must be used from a single thread.
+// Not thread-safe: same rule as Interpreter (serialize access across threads).
 
 class CLINGLITE_API Session {
 public:
@@ -319,7 +367,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-// ── Script execution types ──────────────────────────────────────────────────
+// -- Script execution types --------------------------------------------------
 
 /// How to pass arguments to an entrypoint function.
 enum class EntrypointArgStyle {
@@ -360,7 +408,7 @@ struct ScriptRunnerStatus {
     std::string lastError;
 };
 
-// ── ScriptRunner ────────────────────────────────────────────────────────────
+// -- ScriptRunner ------------------------------------------------------------
 //
 // Loads and executes C++ script files with namespace isolation, argument
 // passing, and entrypoint resolution. Each file is wrapped in a unique
@@ -378,7 +426,7 @@ public:
     ScriptRunner(const ScriptRunner&) = delete;
     ScriptRunner& operator=(const ScriptRunner&) = delete;
 
-    // ── Configuration ────────────────────────────────────────────────
+    // -- Configuration ------------------------------------------------
 
     /// Set the namespace prefix for file executions.
     /// Default: "clinglite_exec_"
@@ -388,7 +436,7 @@ public:
     /// Default: "clinglite_runtime"
     void setRuntimeNamespace(const std::string& ns);
 
-    // ── File operations ──────────────────────────────────────────────
+    // -- File operations ----------------------------------------------
 
     /// Compile a file, optionally wrapped in a namespace.
     /// Does not inject runtime argv or probe for entrypoints.
@@ -403,7 +451,7 @@ public:
                   Value* result = nullptr,
                   std::string* error = nullptr);
 
-    // ── Status ───────────────────────────────────────────────────────
+    // -- Status -------------------------------------------------------
 
     /// Return a snapshot of the runner's status.
     ScriptRunnerStatus status() const;
@@ -419,7 +467,7 @@ private:
     std::unique_ptr<Impl> m_impl;
 };
 
-// ── Free functions ──────────────────────────────────────────────────────────
+// -- Free functions ----------------------------------------------------------
 
 /// Return the standard main() entrypoint candidates:
 /// main(int, char**), main(int, const char**), main(), main(void).
@@ -431,19 +479,35 @@ CLINGLITE_API std::string cppStringLiteral(const std::string& s);
 /// Escape backslashes in a path for use in C++ string literals.
 CLINGLITE_API std::string escapePath(const std::string& path);
 
-// ── Plugin system ───────────────────────────────────────────────────────────
+// -- Plugin system -----------------------------------------------------------
 
-/// Undo IDA SDK pro.h macro poisoning (#undef snprintf, sprintf, getenv).
-/// Harmless no-op if macros are not defined (e.g. PCH already handled it).
-inline void undoProhPoisoning(Interpreter& interp) {
-    interp.execute("#undef snprintf");
-    interp.execute("#undef sprintf");
-    interp.execute("#undef getenv");
+/// #undef each named macro in the interpreter. Names that are not defined
+/// as macros are ignored, so this is always safe to call.
+inline void undefMacros(Interpreter& interp,
+                        std::initializer_list<const char*> names) {
+    for (const char* name : names)
+        interp.execute(std::string("#undef ") + name);
+}
+
+/// Undo "poisoned" standard C names. Some host SDKs (for example IDA's
+/// pro.h) define snprintf, sprintf and getenv as macros to force their own
+/// wrappers, which breaks standard headers included afterwards. Plugins call
+/// this before including headers; it is a no-op when nothing is poisoned
+/// (e.g. a PCH already handled it).
+inline void undoStdMacroPoisoning(Interpreter& interp) {
+    undefMacros(interp, {"snprintf", "sprintf", "getenv"});
 }
 
 /// Options passed to plugin setup functions. Extensible for future fields.
 struct PluginSetupOptions {
     bool hasPch = false;  ///< Whether a precompiled header was loaded
+};
+
+/// Plugin PCH contributions (flags and headers baked at build time).
+/// Used by preparePCH() to include plugin headers in the runtime PCH.
+struct PchContributions {
+    std::vector<std::string> flags;    ///< -I and -D flags for PCH generation
+    std::vector<std::string> headers;  ///< Bridge header names to include
 };
 
 namespace plugins {
@@ -453,6 +517,9 @@ CLINGLITE_API void setupAll(Interpreter& interp, PluginSetupOptions& opts);
 
 /// Return names of all enabled extension plugins (baked at build time).
 CLINGLITE_API std::vector<std::string> pluginNames();
+
+/// Return PCH contributions (flags + headers) for runtime PCH generation.
+CLINGLITE_API PchContributions pchContributions();
 
 } // namespace plugins
 

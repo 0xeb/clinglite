@@ -1,11 +1,18 @@
 #!/usr/bin/env python3
 """Generate a .def file from a static library using dumpbin.
 
-Usage: gen_exports_def.py <static_lib> <output_def>
+Usage: gen_exports_def.py <static_lib> <output_def> [<keep_regex>]
 
 Extracts all public symbols from the static library's linker member
 table and writes a EXPORTS .def file. This works even when .obj files
 are LTCG bitcode (which CMake's __create_def cannot parse).
+
+With <keep_regex>, only symbols whose undecorated qualified name matches it
+(re.search) are exported, e.g. "^ida::" for a library whose API lives in
+namespace ida. Without it every public symbol is exported, including the
+inline STL instantiations the library happened to emit: a JIT that loads the
+DLL may then bind its own inline code to the DLL's copies (or drop its own
+weak definitions in favour of them), which is fragile across compilers.
 """
 import re
 import subprocess
@@ -19,14 +26,40 @@ SKIP_PREFIXES = (
     "_wcscmp", "_wmemcmp",
 )
 
+UNDNAME_NAME_ONLY = 0x1000  # dbghelp: just the qualified name, no type or arguments
+
+
+def undecorator():
+    """A function decorated -> qualified name (MSVC names), or None off Windows."""
+    if sys.platform != "win32":
+        return None
+    import ctypes
+    try:
+        dbghelp = ctypes.WinDLL("dbghelp")
+    except OSError:
+        return None
+    fn = dbghelp.UnDecorateSymbolName
+    fn.argtypes = [ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32]
+    fn.restype = ctypes.c_uint32
+    buf = ctypes.create_string_buffer(4096)
+
+    def undecorate(sym: str) -> str:
+        if not sym.startswith("?"):
+            return sym  # C names are already plain
+        n = fn(sym.encode(), buf, len(buf), UNDNAME_NAME_ONLY)
+        return buf.value[:n].decode(errors="replace") if n else sym
+
+    return undecorate
+
 
 def main() -> int:
-    if len(sys.argv) != 3:
-        print(f"Usage: {sys.argv[0]} <static_lib> <output_def>", file=sys.stderr)
+    if len(sys.argv) not in (3, 4):
+        print(f"Usage: {sys.argv[0]} <static_lib> <output_def> [<keep_regex>]", file=sys.stderr)
         return 1
 
     lib_path = Path(sys.argv[1])
     def_path = Path(sys.argv[2])
+    keep = re.compile(sys.argv[3]) if len(sys.argv) == 4 and sys.argv[3] else None
 
     if not lib_path.exists():
         print(f"Error: {lib_path} not found", file=sys.stderr)
@@ -62,13 +95,27 @@ def main() -> int:
                 continue
             symbols.append(sym)
 
+    total = len(set(symbols))
+    if keep is not None:
+        undecorate = undecorator()
+        if undecorate is None:
+            print("Error: an export filter needs dbghelp (Windows)", file=sys.stderr)
+            return 1
+        symbols = [s for s in symbols if keep.search(undecorate(s))]
+        if not symbols:
+            print(f"Error: the filter {keep.pattern!r} keeps no symbol of {lib_path}",
+                  file=sys.stderr)
+            return 1
+
     # Write .def file
     with open(def_path, "w") as f:
         f.write("EXPORTS\n")
         for sym in sorted(set(symbols)):
             f.write(f"    {sym}\n")
 
-    print(f"Generated {def_path}: {len(symbols)} symbols")
+    kept = len(set(symbols))
+    note = f" (filter {keep.pattern!r}: {kept} of {total})" if keep is not None else ""
+    print(f"Generated {def_path}: {kept} symbols{note}")
     return 0
 
 

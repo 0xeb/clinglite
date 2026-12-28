@@ -8,7 +8,7 @@
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../common/clinglite_plugin_helpers.cmake")
 
-# ── Validate inputs ──────────────────────────────────────────────────────
+# -- Validate inputs ------------------------------------------------------
 # Uncomment and adapt if your plugin needs an external source directory:
 #
 # if(NOT PLUGIN_<PLUGIN_NAME>_SRC_DIR)
@@ -17,7 +17,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../common/clinglite_plugin_helpers.cmake")
 # endif()
 # set(_inc "${PLUGIN_<PLUGIN_NAME>_SRC_DIR}/include")
 
-# ── Build library (if your plugin provides one) ──────────────────────────
+# -- Build library (if your plugin provides one) --------------------------
 # Uncomment and adapt for plugins that build a library:
 #
 # file(GLOB_RECURSE _srcs CONFIGURE_DEPENDS
@@ -28,7 +28,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../common/clinglite_plugin_helpers.cmake")
 # clinglite_plugin_make_shared(<plugin_name>_plugin_shared <plugin_name>_plugin_static
 #     LINK_LIBS <additional_libs>)
 
-# ── PCH bridge (optional) ────────────────────────────────────────────────
+# -- PCH bridge (optional) ------------------------------------------------
 # Generate a bridge header if your plugin headers need #undef of macros:
 #
 # clinglite_plugin_generate_pch_bridge(
@@ -40,7 +40,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../common/clinglite_plugin_helpers.cmake")
 #     FLAGS "-I${_inc}" "-I${CMAKE_CURRENT_BINARY_DIR}"
 #     HEADERS <plugin_name>_pch_bridge.h)
 
-# ── Setup source ─────────────────────────────────────────────────────────
+# -- Setup source ---------------------------------------------------------
 # Build the setup .cpp as an OBJECT library. Bake paths via compile defs.
 #
 # add_library(<plugin_name>_plugin_init OBJECT
@@ -52,7 +52,7 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/../common/clinglite_plugin_helpers.cmake")
 #     PLUGIN_<PLUGIN_NAME>_INCLUDE_DIR="${_inc}"
 #     PLUGIN_<PLUGIN_NAME>_SHARED_LIB="$<TARGET_FILE:<plugin_name>_plugin_shared>")
 
-# ── Register ─────────────────────────────────────────────────────────────
+# -- Register -------------------------------------------------------------
 # clinglite_register_plugin(<plugin_name>
 #     <plugin_name>_plugin_setup
 #     "${CMAKE_CURRENT_SOURCE_DIR}/<plugin_name>_plugin_setup.h"

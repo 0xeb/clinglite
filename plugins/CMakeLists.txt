@@ -7,7 +7,7 @@
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/common/clinglite_plugin_helpers.cmake")
 
-# ── Accumulators (reset, then plugins append via CACHE INTERNAL) ──────────
+# -- Accumulators (reset, then plugins append via CACHE INTERNAL) ----------
 set(CLINGLITE_PLUGIN_PCH_FLAGS "" CACHE INTERNAL "")
 set(CLINGLITE_PLUGIN_PCH_HEADERS "" CACHE INTERNAL "")
 set(CLINGLITE_PLUGIN_SOURCES "" CACHE INTERNAL "")
@@ -15,8 +15,16 @@ set(CLINGLITE_PLUGIN_SETUP_FUNCTIONS "" CACHE INTERNAL "")
 set(CLINGLITE_PLUGIN_SETUP_HEADERS "" CACHE INTERNAL "")
 set(CLINGLITE_PLUGIN_NAMES "" CACHE INTERNAL "")
 
-# ── Plugin discovery (gated by CLINGLITE_BUILD_PLUGINS) ──────────────────
+# -- Plugin discovery (gated by CLINGLITE_BUILD_PLUGINS) ------------------
 if(CLINGLITE_BUILD_PLUGINS)
+    # Auto-enable cross-platform plugins (always on)
+    if(NOT DEFINED PLUGIN_CRT)
+        set(PLUGIN_CRT ON CACHE BOOL "Auto-enabled (cross-platform)" FORCE)
+    endif()
+    if(NOT DEFINED PLUGIN_CPP)
+        set(PLUGIN_CPP ON CACHE BOOL "Auto-enabled (cross-platform)" FORCE)
+    endif()
+
     # Auto-enable platform plugins
     if(UNIX AND NOT APPLE AND NOT DEFINED PLUGIN_LINUX)
         set(PLUGIN_LINUX ON CACHE BOOL "Auto-enabled on Linux" FORCE)
@@ -25,8 +33,19 @@ if(CLINGLITE_BUILD_PLUGINS)
         set(PLUGIN_WINSDK ON CACHE BOOL "Auto-enabled on Windows" FORCE)
     endif()
 
-    # Scan plugins/<name>/CMakeLists.txt, skipping common and template.
-    set(_skip_dirs "common" "template")
+    # Cross-platform plugins: explicit add_subdirectory for ordering
+    # (crt before cpp, both before platform plugins)
+    if(PLUGIN_CRT)
+        message(STATUS "clinglite plugin: crt")
+        add_subdirectory(crt)
+    endif()
+    if(PLUGIN_CPP)
+        message(STATUS "clinglite plugin: cpp")
+        add_subdirectory(cpp)
+    endif()
+
+    # Scan plugins/<name>/CMakeLists.txt, skipping built-in dirs.
+    set(_skip_dirs "common" "template" "crt" "cpp")
     file(GLOB _plugin_dirs "${CMAKE_CURRENT_SOURCE_DIR}/*/CMakeLists.txt")
     foreach(_plugin_cmake ${_plugin_dirs})
         get_filename_component(_plugin_dir "${_plugin_cmake}" DIRECTORY)
@@ -47,11 +66,11 @@ if(CLINGLITE_BUILD_PLUGINS)
     endforeach()
 endif()
 
-# ── Generate plugin dispatch .cpp ─────────────────────────────────────────
+# -- Generate plugin dispatch .cpp -----------------------------------------
 clinglite_generate_plugin_dispatch(CLINGLITE "clinglite::plugins"
     "${CMAKE_CURRENT_BINARY_DIR}/plugin_dispatch.cpp")
 
-# ── Wire into clinglite library target ────────────────────────────────────
+# -- Wire into clinglite library target ------------------------------------
 target_sources(clinglite PRIVATE
     ${CLINGLITE_PLUGIN_SOURCES}
     "${CMAKE_CURRENT_BINARY_DIR}/plugin_dispatch.cpp")

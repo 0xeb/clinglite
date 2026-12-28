@@ -1,0 +1,2 @@
+# Patches must stay byte-exact: git apply fails on CRLF-converted copies.
+*.patch -text

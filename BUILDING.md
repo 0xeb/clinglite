@@ -12,11 +12,12 @@
 ## End-to-end (from source)
 
 ```bash
-# 1. Clone with submodules (shallow — only fetches pinned commits, not full LLVM history)
-git clone --recurse-submodules --shallow-submodules https://github.com/0xeb/clinglite.git
+# 1. Clone clinglite
+git clone https://github.com/0xeb/clinglite.git
 cd clinglite
 
 # 2. Build Cling/LLVM (one-time, ~30-90 min)
+#    Auto-clones cling-src and llvm-project into deps/ if not found.
 #    Patches are applied automatically during CMake configure.
 python scripts/build_cling.py -j $(nproc)   # Linux / macOS
 python scripts/build_cling.py               # Windows (auto-detects VS)
@@ -29,9 +30,14 @@ python scripts/build_clinglite.py
 .\build-vs-static\examples\Release\basic.exe   # Windows
 ```
 
-> **Tip:** The `--shallow-submodules` flag fetches only the pinned commit for `llvm-project` and `cling-src`, saving ~3 GB of git history. If you already cloned without it, you can re-init with:
+> **Tip:** To use existing source checkouts instead of auto-cloning:
 > ```bash
-> git submodule update --init --depth 1
+> # Via environment variables:
+> export CLING_SRC_DIR=/path/to/cling-src
+> export LLVM_SRC_DIR=/path/to/llvm-project/llvm
+>
+> # Or via CLI flags:
+> python scripts/build_cling.py --llvm-src /path/to/llvm-project/llvm --cling-src /path/to/cling-src
 > ```
 
 ## Build scripts

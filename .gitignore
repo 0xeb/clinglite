@@ -1,4 +1,5 @@
 build-*/
+deps/
 lib/
 sdk/
 
@@ -16,6 +17,7 @@ __pycache__/
 *.pyc
 *.so
 *.pyd
+*.pdb
 
 # CMake
 CMakeUserPresets.json

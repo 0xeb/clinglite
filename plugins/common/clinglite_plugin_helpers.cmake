@@ -13,7 +13,7 @@
 #   clinglite_plugin_make_shared()          — stateless static→shared wrapper
 #   clinglite_generate_plugin_dispatch()    — parameterized dispatch .cpp generator
 
-# ── Parameterized registration ─────────────────────────────────────────────
+# -- Parameterized registration ---------------------------------------------
 # Accumulates into ${PREFIX}_PLUGIN_* CACHE INTERNAL variables.
 #
 # Arguments:
@@ -33,7 +33,7 @@ function(_clinglite_plugin_register_impl PREFIX PLUGIN_NAME SETUP_FN SETUP_HEADE
         ${${PREFIX}_PLUGIN_NAMES} "${PLUGIN_NAME}" CACHE INTERNAL "")
 endfunction()
 
-# ── Parameterized PCH contribution ─────────────────────────────────────────
+# -- Parameterized PCH contribution -----------------------------------------
 # Accumulates into ${PREFIX}_PLUGIN_PCH_* CACHE INTERNAL variables.
 #
 # Arguments:
@@ -49,7 +49,7 @@ function(_clinglite_plugin_extend_pch_impl PREFIX)
         ${${PREFIX}_PLUGIN_PCH_HEADERS} ${ARG_HEADERS} CACHE INTERNAL "")
 endfunction()
 
-# ── Convenience wrappers (CLINGLITE prefix) ────────────────────────────────
+# -- Convenience wrappers (CLINGLITE prefix) --------------------------------
 
 function(clinglite_register_plugin PLUGIN_NAME SETUP_FN SETUP_HEADER SETUP_SOURCE)
     _clinglite_plugin_register_impl(CLINGLITE
@@ -60,7 +60,7 @@ function(clinglite_plugin_extend_pch)
     _clinglite_plugin_extend_pch_impl(CLINGLITE ${ARGN})
 endfunction()
 
-# ── PCH bridge generation (stateless) ──────────────────────────────────────
+# -- PCH bridge generation (stateless) --------------------------------------
 # Generates a header file that undefs macros, defines macros, then includes
 # headers. Common pattern for plugins that layer on top of headers with
 # macro poisoning.
@@ -96,16 +96,19 @@ function(clinglite_plugin_generate_pch_bridge OUTPUT_FILE)
     file(WRITE "${OUTPUT_FILE}" "${_content}")
 endfunction()
 
-# ── Shared library from static archive (stateless) ────────────────────────
+# -- Shared library from static archive (stateless) ------------------------
 # Wraps a static lib as a shared lib (WHOLE_ARCHIVE) for JIT loading.
 #
 # Arguments:
 #   TARGET_NAME — name for the shared library target
 #   STATIC_LIB  — static library target to wrap
 # Named arguments:
-#   LINK_LIBS — additional libraries to link
+#   LINK_LIBS     — additional libraries to link
+#   EXPORT_FILTER — MSVC only: a Python regex; export only the symbols whose
+#                   undecorated qualified name matches it (e.g. "^ida::"), not
+#                   every public symbol (which includes inline STL copies)
 function(clinglite_plugin_make_shared TARGET_NAME STATIC_LIB)
-    cmake_parse_arguments(ARG "" "" "LINK_LIBS" ${ARGN})
+    cmake_parse_arguments(ARG "" "EXPORT_FILTER" "LINK_LIBS" ${ARGN})
     file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/${TARGET_NAME}_stub.cpp" "")
     if(MSVC)
         # IDA SDK forces /GL + /LTCG, so .obj files are LTCG bitcode and
@@ -117,7 +120,7 @@ function(clinglite_plugin_make_shared TARGET_NAME STATIC_LIB)
         add_custom_command(
             OUTPUT "${_def}"
             COMMAND ${Python3_EXECUTABLE} "${_gen_script}"
-                "$<TARGET_FILE:${STATIC_LIB}>" "${_def}"
+                "$<TARGET_FILE:${STATIC_LIB}>" "${_def}" "${ARG_EXPORT_FILTER}"
             DEPENDS ${STATIC_LIB} "${_gen_script}"
             COMMENT "Generating ${TARGET_NAME} export definitions"
             VERBATIM)
@@ -135,7 +138,7 @@ function(clinglite_plugin_make_shared TARGET_NAME STATIC_LIB)
     endforeach()
 endfunction()
 
-# ── Dispatch generation (parameterized) ────────────────────────────────────
+# -- Dispatch generation (parameterized) ------------------------------------
 # Generates a plugin_dispatch.cpp from accumulated ${PREFIX}_PLUGIN_* vars.
 #
 # Arguments:
@@ -146,6 +149,8 @@ function(clinglite_generate_plugin_dispatch PREFIX NAMESPACE OUTPUT_FILE)
     set(_dispatch_includes "")
     set(_dispatch_calls "")
     set(_dispatch_names "")
+    set(_pch_flags "")
+    set(_pch_headers "")
     foreach(_hdr ${${PREFIX}_PLUGIN_SETUP_HEADERS})
         string(APPEND _dispatch_includes "#include \"${_hdr}\"\n")
     endforeach()
@@ -154,6 +159,17 @@ function(clinglite_generate_plugin_dispatch PREFIX NAMESPACE OUTPUT_FILE)
     endforeach()
     foreach(_name ${${PREFIX}_PLUGIN_NAMES})
         string(APPEND _dispatch_names "        \"${_name}\",\n")
+    endforeach()
+    foreach(_flag ${${PREFIX}_PLUGIN_PCH_FLAGS})
+        # Escape backslashes and quotes for C++ string literals
+        string(REPLACE "\\" "\\\\" _flag_escaped "${_flag}")
+        string(REPLACE "\"" "\\\"" _flag_escaped "${_flag_escaped}")
+        string(APPEND _pch_flags "        \"${_flag_escaped}\",\n")
+    endforeach()
+    foreach(_hdr ${${PREFIX}_PLUGIN_PCH_HEADERS})
+        string(REPLACE "\\" "\\\\" _hdr_escaped "${_hdr}")
+        string(REPLACE "\"" "\\\"" _hdr_escaped "${_hdr_escaped}")
+        string(APPEND _pch_headers "        \"${_hdr_escaped}\",\n")
     endforeach()
 
     # Split namespace for nested namespace syntax (e.g. "a::b" → "namespace a { namespace b {")
@@ -178,6 +194,16 @@ function(clinglite_generate_plugin_dispatch PREFIX NAMESPACE OUTPUT_FILE)
         "std::vector<std::string> pluginNames() {\n"
         "    return {\n"
         "${_dispatch_names}"
+        "    };\n"
+        "}\n"
+        "clinglite::PchContributions pchContributions() {\n"
+        "    return {\n"
+        "        {\n"
+        "${_pch_flags}"
+        "        },\n"
+        "        {\n"
+        "${_pch_headers}"
+        "        },\n"
         "    };\n"
         "}\n"
         "${_ns_close} // ${NAMESPACE}\n"

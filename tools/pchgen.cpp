@@ -18,6 +18,10 @@
 #include "clang/Sema/Sema.h"
 #include "clang/Serialization/ASTWriter.h"
 #include "clang/Serialization/InMemoryModuleCache.h"
+#include "llvm/Config/llvm-config.h"
+#if LLVM_VERSION_MAJOR >= 21
+#include "clang/Serialization/ModuleCache.h"
+#endif
 #include "llvm/Bitstream/BitstreamWriter.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -139,10 +143,17 @@ int main(int argc, char** argv) {
 
     llvm::SmallVector<char, 256 * 1024> pchBuffer;
     llvm::BitstreamWriter stream(pchBuffer);
+#if LLVM_VERSION_MAJOR >= 21
+    // LLVM 21+: ASTWriter takes a ModuleCache and the CodeGenOptions.
+    std::shared_ptr<clang::ModuleCache> moduleCache =
+        clang::createCrossProcessModuleCache();
+    clang::ASTWriter writer(stream, pchBuffer, *moduleCache,
+                            CI.getCodeGenOpts(), /*Extensions=*/{});
+#else
     clang::InMemoryModuleCache moduleCache;
-
     clang::ASTWriter writer(stream, pchBuffer, moduleCache,
                             /*Extensions=*/{});
+#endif
 
     writer.WriteAST(&clingInterp->getSema(), outputPath,
                     /*WritingModule=*/nullptr, /*isysroot=*/"",

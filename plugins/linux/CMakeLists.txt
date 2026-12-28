@@ -15,7 +15,7 @@ endif()
 
 message(STATUS "linux plugin: enabled")
 
-# ── PCH bridge ───────────────────────────────────────────────────────────
+# -- PCH bridge -----------------------------------------------------------
 # Undo poison macros, then include POSIX/Linux headers.
 clinglite_plugin_generate_pch_bridge(
     "${CMAKE_CURRENT_BINARY_DIR}/linux_pch_bridge.h"
@@ -37,7 +37,7 @@ clinglite_plugin_extend_pch(
     FLAGS "-I${CMAKE_CURRENT_BINARY_DIR}"
     HEADERS linux_pch_bridge.h)
 
-# ── Setup source ─────────────────────────────────────────────────────────
+# -- Setup source ---------------------------------------------------------
 add_library(linux_plugin_init OBJECT
     "${CMAKE_CURRENT_SOURCE_DIR}/linux_plugin_setup.cpp")
 # Include clinglite headers without linking (avoids circular dep since
@@ -45,7 +45,7 @@ add_library(linux_plugin_init OBJECT
 target_include_directories(linux_plugin_init PRIVATE
     $<TARGET_PROPERTY:clinglite,INTERFACE_INCLUDE_DIRECTORIES>)
 
-# ── Register ─────────────────────────────────────────────────────────────
+# -- Register -------------------------------------------------------------
 clinglite_register_plugin(linux
     linux_plugin_setup
     "${CMAKE_CURRENT_SOURCE_DIR}/linux_plugin_setup.h"

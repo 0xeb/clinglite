@@ -1,0 +1,594 @@
+diff --git a/lib/Interpreter/CMakeLists.txt b/lib/Interpreter/CMakeLists.txt
+index 2a71344..cc295f6 100644
+--- a/lib/Interpreter/CMakeLists.txt
++++ b/lib/Interpreter/CMakeLists.txt
+@@ -80,6 +80,7 @@ add_cling_library(clingInterpreter OBJECT
+   CheckEmptyTransactionTransformer.cpp
+   CIFactory.cpp
+   ClangInternalState.cpp
++  ClingCodeCompletion.cpp
+   ClingPragmas.cpp
+   DeclCollector.cpp
+   DeclExtractor.cpp
+diff --git a/lib/Interpreter/ClingCodeCompletion.cpp b/lib/Interpreter/ClingCodeCompletion.cpp
+new file mode 100644
+index 0000000..07e6588
+--- /dev/null
++++ b/lib/Interpreter/ClingCodeCompletion.cpp
+@@ -0,0 +1,506 @@
++//--------------------------------------------------------------------*- C++ -*-
++// CLING - the C++ LLVM-based InterpreterG :)
++//
++// This file is dual-licensed: you can choose to license it under the University
++// of Illinois Open Source License or the GNU Lesser General Public License. See
++// LICENSE.TXT for details.
++//------------------------------------------------------------------------------
++//
++// Code completion at the prompt. Derived from clang-repl's
++// clang/lib/Interpreter/CodeCompletion.cpp (part of the LLVM Project, Apache
++// License v2.0 with LLVM Exceptions). The difference is the external AST
++// source that feeds the completion compiler instance from the running
++// interpreter: clang-repl only imports translation-unit-level declarations, so
++// nothing inside a namespace or class completes (`std::str`, `myns::`,
++// `obj.mem` all came back empty). Here namespaces and classes are filled in on
++// demand from the matching parent context, and incomplete classes are
++// completed when Sema needs their definition.
++//
++//------------------------------------------------------------------------------
++
++#include "ClingCodeCompletion.h"
++
++#include "clang/AST/ASTContext.h"
++#include "clang/AST/ASTImporter.h"
++#include "clang/AST/DeclCXX.h"
++#include "clang/AST/DeclLookups.h"
++#include "clang/AST/DeclTemplate.h"
++#include "clang/AST/ExternalASTSource.h"
++#include "clang/Frontend/ASTUnit.h"
++#include "clang/Frontend/CompilerInstance.h"
++#include "clang/Frontend/FrontendActions.h"
++#include "clang/Lex/ExternalPreprocessorSource.h"
++#include "clang/Lex/Preprocessor.h"
++#include "clang/Lex/PreprocessorOptions.h"
++#include "clang/Sema/CodeCompleteConsumer.h"
++#include "clang/Sema/CodeCompleteOptions.h"
++#include "clang/Sema/Sema.h"
++
++#include "llvm/ADT/MapVector.h"
++#include "llvm/ADT/SmallVector.h"
++#include "llvm/ADT/StringSet.h"
++
++#include <algorithm>
++#include <optional>
++#include <string>
++#include <vector>
++
++using namespace clang;
++
++
++namespace {
++
++const char* const CodeCompletionFileName = "input_line_[Completion]";
++
++CodeCompleteOptions getCompleteOpts() {
++  CodeCompleteOptions Opts;
++  Opts.IncludeCodePatterns = true;
++  Opts.IncludeMacros = true;
++  Opts.IncludeGlobals = true;
++  Opts.IncludeBriefComments = true;
++  return Opts;
++}
++
++/// Identifiers of \p Idents (loaded ones and, with a PCH, the ones it can
++/// still load) that start with \p Filter. Only strings: IdentifierTable::get()
++/// would insert into the table being iterated.
++std::vector<std::string> identifiersStartingWith(IdentifierTable& Idents,
++                                                 StringRef Filter) {
++  std::vector<std::string> Strs;
++  llvm::StringSet<> Seen;
++  auto add = [&](StringRef Name) {
++    if (!Name.empty() && Name.starts_with(Filter) && Seen.insert(Name).second)
++      Strs.push_back(Name.str());
++  };
++  for (const auto& Entry : Idents)
++    add(Entry.getKey());
++  if (IdentifierInfoLookup* Ext = Idents.getExternalIdentifierLookup())
++    if (std::unique_ptr<IdentifierIterator> It{Ext->getIdentifiers()})
++      for (StringRef N = It->Next(); !N.empty(); N = It->Next())
++        add(N);
++  return Strs;
++}
++
++/// Turns one kind of completion result into completion strings.
++class CompletionContextHandler {
++protected:
++  CodeCompletionContext CCC;
++  std::vector<std::string>& Results;
++  Sema& S;
++
++public:
++  CompletionContextHandler(Sema& S, CodeCompletionContext CCC,
++                           std::vector<std::string>& Results)
++      : CCC(CCC), Results(Results), S(S) {}
++  virtual ~CompletionContextHandler() = default;
++
++  virtual void handleDeclaration(const CodeCompletionResult& Result) {
++    QualType PreferredType = CCC.getPreferredType();
++    if (PreferredType.isNull()) {
++      Results.push_back(Result.Declaration->getName().str());
++      return;
++    }
++    if (const auto* VD = dyn_cast<VarDecl>(Result.Declaration)) {
++      QualType ArgumentType = VD->getType();
++      if (PreferredType->isReferenceType()) {
++        QualType RT = PreferredType->castAs<ReferenceType>()->getPointeeType();
++        Sema::ReferenceConversions RefConv;
++        switch (S.CompareReferenceRelationship(SourceLocation(), RT,
++                                               ArgumentType, &RefConv)) {
++        case Sema::Ref_Compatible:
++        case Sema::Ref_Related:
++          Results.push_back(VD->getName().str());
++          break;
++        case Sema::Ref_Incompatible:
++          break;
++        }
++      } else if (S.Context.hasSameType(ArgumentType, PreferredType)) {
++        Results.push_back(VD->getName().str());
++      }
++    }
++  }
++
++  virtual void handleKeyword(const CodeCompletionResult& Result) {
++    StringRef Prefix = S.getPreprocessor().getCodeCompletionFilter();
++    // Keywords only where no type is expected.
++    if (!CCC.getBaseType().isNull() || !CCC.getPreferredType().isNull())
++      return;
++    if (StringRef(Result.Keyword).starts_with(Prefix))
++      Results.push_back(Result.Keyword);
++  }
++};
++
++/// `obj.` / `ptr->`: the accessible methods and data members of the object's
++/// class and of its bases.
++class MemberAccessHandler : public CompletionContextHandler {
++public:
++  using CompletionContextHandler::CompletionContextHandler;
++
++  void handleDeclaration(const CodeCompletionResult& Result) override {
++    const NamedDecl* ND = Result.Declaration;
++    if (!ND->getIdentifier())
++      return;
++    if (Result.Availability == CXAvailability_NotAccessible)
++      return;
++    const CXXRecordDecl* Owner = nullptr;
++    const Decl* Member = ND;
++    if (const auto* FTD = dyn_cast<FunctionTemplateDecl>(ND))
++      Member = FTD->getTemplatedDecl();  // member function templates
++    if (const auto* MD = dyn_cast<CXXMethodDecl>(Member))
++      Owner = MD->getParent();
++    else if (const auto* FD = dyn_cast<FieldDecl>(ND))
++      Owner = dyn_cast<CXXRecordDecl>(FD->getParent());
++    if (!Owner || CCC.getBaseType().isNull())
++      return;
++    const CXXRecordDecl* Base = CCC.getBaseType()->getAsCXXRecordDecl();
++    if (!Base)
++      return;
++    Base = Base->getCanonicalDecl();
++    Owner = Owner->getCanonicalDecl();
++    if (Owner != Base &&
++        !(Base->hasDefinition() && Base->getDefinition()->isDerivedFrom(Owner)))
++      return;
++    Results.push_back(ND->getName().str());
++  }
++
++  void handleKeyword(const CodeCompletionResult&) override {}
++};
++
++/// Whether macros can be written where \p Context completes: not after `.`,
++/// `->` or `ns::`, and not where a new name is declared.
++bool wantsMacros(CodeCompletionContext Context) {
++  switch (Context.getKind()) {
++  case CodeCompletionContext::CCC_DotMemberAccess:
++  case CodeCompletionContext::CCC_ArrowMemberAccess:
++  case CodeCompletionContext::CCC_ObjCPropertyAccess:
++  case CodeCompletionContext::CCC_Namespace:
++  case CodeCompletionContext::CCC_NewName:
++  case CodeCompletionContext::CCC_SymbolOrNewName:
++  case CodeCompletionContext::CCC_PreprocessorDirective:
++  case CodeCompletionContext::CCC_NaturalLanguage:
++  case CodeCompletionContext::CCC_IncludedFile:
++  case CodeCompletionContext::CCC_Attribute:
++    return false;
++  default:
++    break;
++  }
++  if (std::optional<const CXXScopeSpec*> SS = Context.getCXXScopeSpecifier())
++    if (*SS && (*SS)->isNotEmpty())
++      return false;
++  return true;
++}
++
++class CompletionConsumer : public CodeCompleteConsumer {
++  std::shared_ptr<GlobalCodeCompletionAllocator> CCAllocator;
++  CodeCompletionTUInfo CCTUInfo;
++  std::vector<std::string>& Results;
++  Preprocessor& ParentPP;
++
++  /// The running interpreter's macros that start with \p Prefix. The
++  /// completion compiler instance has its own preprocessor, which never saw
++  /// the interpreter's #includes and #defines, so its own macro results (if
++  /// any) are not the ones the user can write.
++  void addParentMacros(StringRef Prefix) {
++    // Every macro of <windows.h> and the like for an empty prefix is noise.
++    if (Prefix.empty())
++      return;
++    // Not Preprocessor::macros(): with a PCH it first deserializes every
++    // macro the PCH defines (hundreds of ms for the IDA SDK or <windows.h>).
++    // Look up just the identifiers that match; loading one from the PCH
++    // brings its macro state with it.
++    IdentifierTable& Idents = ParentPP.getIdentifierTable();
++    ExternalPreprocessorSource* Ext = ParentPP.getExternalSource();
++    for (std::string& Name : identifiersStartingWith(Idents, Prefix)) {
++      IdentifierInfo& II = Idents.get(Name);
++      if (Ext && II.isOutOfDate())
++        Ext->updateOutOfDateIdentifier(II);
++      if (II.hasMacroDefinition() && ParentPP.isMacroDefined(&II))
++        Results.push_back(std::move(Name));  // defined, not #undef'd since
++    }
++  }
++
++public:
++  CompletionConsumer(std::vector<std::string>& Results, Preprocessor& ParentPP)
++      : CodeCompleteConsumer(getCompleteOpts()),
++        CCAllocator(std::make_shared<GlobalCodeCompletionAllocator>()),
++        CCTUInfo(CCAllocator), Results(Results), ParentPP(ParentPP) {}
++
++  void ProcessCodeCompleteResults(Sema& S, CodeCompletionContext Context,
++                                  CodeCompletionResult* InResults,
++                                  unsigned NumResults) final {
++    StringRef Prefix = S.getPreprocessor().getCodeCompletionFilter();
++    std::unique_ptr<CompletionContextHandler> CCH;
++    switch (Context.getKind()) {
++    case CodeCompletionContext::CCC_DotMemberAccess:
++    case CodeCompletionContext::CCC_ArrowMemberAccess:
++      CCH.reset(new MemberAccessHandler(S, Context, Results));
++      break;
++    default:
++      CCH.reset(new CompletionContextHandler(S, Context, Results));
++    }
++
++    for (unsigned I = 0; I < NumResults; ++I) {
++      const CodeCompletionResult& Result = InResults[I];
++      switch (Result.Kind) {
++      case CodeCompletionResult::RK_Declaration:
++        if (Result.Hidden || !Result.Declaration->getDeclName().isIdentifier() ||
++            !Result.Declaration->getName().starts_with(Prefix))
++          break;
++        CCH->handleDeclaration(Result);
++        break;
++      case CodeCompletionResult::RK_Keyword:
++        CCH->handleKeyword(Result);
++        break;
++      case CodeCompletionResult::RK_Macro:   // see addParentMacros
++      case CodeCompletionResult::RK_Pattern:
++        break;
++      }
++    }
++    if (wantsMacros(Context))
++      addParentMacros(Prefix);
++
++    // Overloads and redeclarations produce the same name more than once.
++    std::sort(Results.begin(), Results.end());
++    Results.erase(std::unique(Results.begin(), Results.end()), Results.end());
++  }
++
++  CodeCompletionAllocator& getAllocator() override { return *CCAllocator; }
++  CodeCompletionTUInfo& getCodeCompletionTUInfo() override { return CCTUInfo; }
++};
++
++/// Imports declarations from the running interpreter on demand. Every imported
++/// namespace and class is marked as having external storage, so that lookups
++/// into it, and enumerating it for completion, come back to ExternalSource.
++class CompletionImporter : public ASTImporter {
++public:
++  using ASTImporter::ASTImporter;
++
++  void Imported(Decl* From, Decl* To) override {
++    if (isa<NamespaceDecl>(To) || isa<CXXRecordDecl>(To))
++      cast<DeclContext>(To)->setHasExternalVisibleStorage(true);
++    if (auto* Tag = dyn_cast<TagDecl>(To))
++      if (!Tag->isCompleteDefinition())
++        Tag->setHasExternalLexicalStorage(true); // completed by CompleteType
++  }
++};
++
++class ExternalSource : public ExternalASTSource {
++  ASTContext& ParentASTCtx;
++  TranslationUnitDecl* ParentTU;
++  std::unique_ptr<CompletionImporter> Importer;
++  Preprocessor* PP = nullptr;
++  bool Busy = false; // importing triggers lookups; don't recurse into them
++
++  struct BusyScope {
++    bool& Flag;
++    explicit BusyScope(bool& F) : Flag(F) { Flag = true; }
++    ~BusyScope() { Flag = false; }
++  };
++
++  /// The running interpreter's context that \p ChildDC was imported from.
++  DeclContext* parentContextOf(const DeclContext* ChildDC) {
++    if (ChildDC->isTranslationUnit())
++      return ParentTU;
++    std::optional<Decl*> From =
++        Importer->getImportedFromDecl(cast<Decl>(ChildDC));
++    if (!From)
++      return nullptr;
++    return dyn_cast<DeclContext>(*From);
++  }
++
++  /// Identifiers of the parent that start with \p Filter.
++  void collectIdentifierNames(StringRef Filter,
++                              llvm::SmallVectorImpl<DeclarationName>& Out) {
++    IdentifierTable& Idents = ParentASTCtx.Idents;
++    for (const std::string& Str : identifiersStartingWith(Idents, Filter))
++      Out.push_back(DeclarationName(&Idents.get(Str)));
++  }
++
++  NamedDecl* import(NamedDecl* FromND) {
++    if (FromND->isInvalidDecl())
++      return nullptr;  // e.g. a failed redefinition; importing it can crash
++    llvm::Expected<Decl*> ToOrErr = Importer->Import(FromND);
++    if (!ToOrErr) {
++      // A declaration that can't be imported just isn't offered.
++      llvm::consumeError(ToOrErr.takeError());
++      return nullptr;
++    }
++    return dyn_cast_or_null<NamedDecl>(*ToOrErr);
++  }
++
++public:
++  ExternalSource(ASTContext& ChildASTCtx, FileManager& ChildFM,
++                 ASTContext& ParentASTCtx, FileManager& ParentFM)
++      : ParentASTCtx(ParentASTCtx),
++        ParentTU(ParentASTCtx.getTranslationUnitDecl()),
++        Importer(std::make_unique<CompletionImporter>(
++            ChildASTCtx, ChildFM, ParentASTCtx, ParentFM,
++            /*MinimalImport=*/true)) {
++    // The completion AST is thrown away after one request and only needs
++    // names. Conservative ODR handling fails the import of a method whose
++    // overload set also contains a member function template (std::vector's
++    // insert/assign/erase, ...) with NameConflict, so those members never
++    // completed. Liberal keeps both declarations.
++    Importer->setODRHandling(ASTImporter::ODRHandlingType::Liberal);
++  }
++
++  bool FindExternalVisibleDeclsByName(const DeclContext* DC,
++                                      DeclarationName Name,
++                                      const DeclContext* OriginalDC) override {
++    if (Busy || !Name.isIdentifier())
++      return false;
++    DeclContext* ParentDC = parentContextOf(DC);
++    if (!ParentDC)
++      return false;
++    DeclarationName ParentName(
++        &ParentASTCtx.Idents.get(Name.getAsIdentifierInfo()->getName()));
++
++    BusyScope Scope(Busy);
++    llvm::SmallVector<NamedDecl*, 4> Found;
++    for (NamedDecl* FromND : ParentDC->getPrimaryContext()->lookup(ParentName))
++      if (NamedDecl* ND = import(FromND))
++        Found.push_back(ND);
++    if (Found.empty()) {
++      SetNoExternalVisibleDeclsForName(DC, Name);
++      return false;
++    }
++    SetExternalVisibleDeclsForName(DC, Name, Found);
++    return true;
++  }
++
++  void completeVisibleDeclsMap(const DeclContext* DC) override {
++    if (Busy)
++      return;
++    DeclContext* ParentDC = parentContextOf(DC);
++    if (!ParentDC)
++      return;
++
++    // Completion asks for the whole context, but the prefix being completed
++    // is known by now: import only names that can match. Importing every
++    // declaration of a large PCH (e.g. the IDA SDK) takes minutes.
++    StringRef Filter = PP ? PP->getCodeCompletionFilter() : StringRef();
++
++    BusyScope Scope(Busy);
++    // The lookup table, unlike decls(), covers all redeclarations of a
++    // namespace and the transparent contexts (extern "C" blocks, unscoped
++    // enums). Collect the names first: importing may deserialize into the
++    // parent and must not run while its table is being iterated.
++    DeclContext* Primary = ParentDC->getPrimaryContext();
++    llvm::SmallVector<DeclarationName, 64> Names;
++    if (Primary->hasExternalVisibleStorage()) {
++      // A lazily loaded context (the PCH translation unit, its namespaces):
++      // enumerating it makes the parent's external sources list every visible
++      // name, which hit a fatal error with IDAC++'s PCH and plugins. Take the
++      // candidates from the identifier table instead and look each one up by
++      // name, the way parsing uses those sources.
++      collectIdentifierNames(Filter, Names);
++    } else {
++      DeclContext::lookups_range Lookups = Primary->lookups();
++      for (auto It = Lookups.begin(), E = Lookups.end(); It != E; ++It) {
++        DeclarationName N = It.getLookupName();
++        if (!N.isIdentifier())
++          continue;
++        if (!Filter.empty() &&
++            !N.getAsIdentifierInfo()->getName().starts_with(Filter))
++          continue;
++        Names.push_back(N);
++      }
++    }
++    llvm::MapVector<DeclarationName, llvm::SmallVector<NamedDecl*, 2>> ByName;
++    for (DeclarationName N : Names)
++      for (NamedDecl* FromND : Primary->lookup(N))
++        if (NamedDecl* ND = import(FromND))
++          ByName[ND->getDeclName()].push_back(ND);
++    for (auto& Entry : ByName)
++      SetExternalVisibleDeclsForName(DC, Entry.first, Entry.second);
++  }
++
++  /// The completion compiler instance's preprocessor, for the prefix being
++  /// completed (Preprocessor::getCodeCompletionFilter()).
++  void setPreprocessor(Preprocessor* P) { PP = P; }
++
++  void CompleteType(TagDecl* Tag) override {
++    if (Busy)
++      return;
++    std::optional<Decl*> From = Importer->getImportedFromDecl<Decl>(Tag);
++    if (!From)
++      return;
++    auto* FromTag = dyn_cast<TagDecl>(*From);
++    if (!FromTag || !FromTag->getDefinition())
++      return;
++    BusyScope Scope(Busy);
++    if (llvm::Error Err = Importer->ImportDefinition(FromTag))
++      llvm::consumeError(std::move(Err));
++  }
++};
++
++/// Hooks ExternalSource into the completion compiler instance before parsing.
++class IncrementalSyntaxOnlyAction : public SyntaxOnlyAction {
++  const CompilerInstance* ParentCI;
++
++public:
++  explicit IncrementalSyntaxOnlyAction(const CompilerInstance* ParentCI)
++      : ParentCI(ParentCI) {}
++
++protected:
++  void ExecuteAction() override {
++    CompilerInstance& CI = getCompilerInstance();
++    auto Source = llvm::makeIntrusiveRefCnt<ExternalSource>(
++        CI.getASTContext(), CI.getFileManager(), ParentCI->getASTContext(),
++        ParentCI->getFileManager());
++    Source->setPreprocessor(&CI.getPreprocessor());
++    CI.getASTContext().setExternalSource(Source);
++    // Top-level names come from the parent on demand: by name for lookups
++    // (`var.<tab>` finds `var`), filtered by the completion prefix when the
++    // whole scope is enumerated. No eager import of every declaration.
++    CI.getASTContext().getTranslationUnitDecl()->setHasExternalVisibleStorage(
++        true);
++    SyntaxOnlyAction::ExecuteAction();
++  }
++};
++
++} // namespace
++
++namespace cling {
++
++void codeCompleteWithParent(CompilerInstance* InterpCI, llvm::StringRef Content,
++                            unsigned Line, unsigned Col,
++                            const CompilerInstance* ParentCI,
++                            std::vector<std::string>& Results) {
++  CompletionConsumer Consumer(Results, ParentCI->getPreprocessor());
++
++  // The completion instance takes every declaration from the running
++  // interpreter (ExternalSource), so it must not load the interpreter's PCH
++  // (-include-pch) itself: with its syntax-only flags the PCH was rejected
++  // ("... differs in precompiled file vs. current file") and the ASTUnit went
++  // on with a half-built AST and crashed. It would also re-read the whole PCH
++  // on every completion.
++  InterpCI->getPreprocessorOpts().ImplicitPCHInclude.clear();
++
++  auto Diag = InterpCI->getDiagnosticsPtr();
++  std::unique_ptr<ASTUnit> AU(ASTUnit::LoadFromCompilerInvocationAction(
++      InterpCI->getInvocationPtr(), std::make_shared<PCHContainerOperations>(),
++      nullptr, Diag));
++  if (!AU)
++    return;  // no completions rather than a crash
++  llvm::SmallVector<StoredDiagnostic, 8> StoredDiags;
++  llvm::SmallVector<const llvm::MemoryBuffer*, 1> TempBuffers;
++  InterpCI->getFrontendOpts().Inputs[0] = FrontendInputFile(
++      CodeCompletionFileName, Language::CXX, InputKind::Source);
++  auto Act = std::make_unique<IncrementalSyntaxOnlyAction>(ParentCI);
++  std::unique_ptr<llvm::MemoryBuffer> MB =
++      llvm::MemoryBuffer::getMemBufferCopy(Content, CodeCompletionFileName);
++  llvm::SmallVector<ASTUnit::RemappedFile, 4> RemappedFiles;
++  RemappedFiles.push_back(std::make_pair(CodeCompletionFileName, MB.get()));
++  // MB owns its buffer; the ASTUnit must not release it as well.
++  AU->setOwnsRemappedFileBuffers(false);
++  AU->CodeComplete(CodeCompletionFileName, Line, Col, RemappedFiles,
++                   /*IncludeMacros=*/false, /*IncludeCodePatterns=*/false,
++                   /*IncludeBriefComments=*/false, Consumer,
++                   std::make_shared<PCHContainerOperations>(), Diag,
++                   InterpCI->getLangOpts(), AU->getSourceManagerPtr(),
++                   AU->getFileManagerPtr(), StoredDiags, TempBuffers,
++                   std::move(Act));
++}
++
++} // namespace cling
+diff --git a/lib/Interpreter/ClingCodeCompletion.h b/lib/Interpreter/ClingCodeCompletion.h
+new file mode 100644
+index 0000000..17fbd22
+--- /dev/null
++++ b/lib/Interpreter/ClingCodeCompletion.h
+@@ -0,0 +1,34 @@
++//--------------------------------------------------------------------*- C++ -*-
++// CLING - the C++ LLVM-based InterpreterG :)
++//
++// This file is dual-licensed: you can choose to license it under the University
++// of Illinois Open Source License or the GNU Lesser General Public License. See
++// LICENSE.TXT for details.
++//------------------------------------------------------------------------------
++
++#ifndef CLING_CODE_COMPLETION_H
++#define CLING_CODE_COMPLETION_H
++
++#include "llvm/ADT/StringRef.h"
++
++#include <string>
++#include <vector>
++
++namespace clang {
++class CompilerInstance;
++}
++
++namespace cling {
++/// Code completion at the prompt. Same contract as clang-repl's
++/// clang::ReplCodeCompleter::codeComplete(): \p InterpCI is a fresh
++/// syntax-only compiler instance, \p ParentCI the running interpreter's. Unlike
++/// clang-repl, declarations inside namespaces and classes of the running
++/// interpreter are completed too (`std::str`, `obj.mem`).
++void codeCompleteWithParent(clang::CompilerInstance* InterpCI,
++                            llvm::StringRef Content, unsigned Line,
++                            unsigned Col,
++                            const clang::CompilerInstance* ParentCI,
++                            std::vector<std::string>& Results);
++} // namespace cling
++
++#endif // CLING_CODE_COMPLETION_H
+diff --git a/lib/Interpreter/Interpreter.cpp b/lib/Interpreter/Interpreter.cpp
+index 01bffac..33791e9 100644
+--- a/lib/Interpreter/Interpreter.cpp
++++ b/lib/Interpreter/Interpreter.cpp
+@@ -12,6 +12,7 @@
+ #ifdef _WIN32
+ #include "cling/Utils/Platform.h"
+ #endif
++#include "ClingCodeCompletion.h"
+ #include "ClingUtils.h"
+ 
+ #include "DeclCollector.h"
+@@ -1000,9 +1001,14 @@ namespace cling {
+                             moduleExtensions,
+                             /*AutoComplete=*/true));
+ 
+-    auto CC = clang::ReplCodeCompleter();
+-    CC.codeComplete(InterpCI.get(), line, 1U, cursor + 1, this->getCI(),
+-                    completions);
++    // Not clang::ReplCodeCompleter: it only sees the interpreter's top-level
++    // declarations, so nothing inside a namespace or class completed.
++    // Completion imports from this interpreter's AST, which can deserialize
++    // from its PCH; that needs an open transaction (DeclCollector), as in
++    // LookupHelper.
++    PushTransactionRAII RAII(this);
++    codeCompleteWithParent(InterpCI.get(), line, 1U, cursor + 1, this->getCI(),
++                           completions);
+ 
+     return kSuccess;
+   }

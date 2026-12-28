@@ -9,7 +9,7 @@
 
 void linux_plugin_setup(clinglite::Interpreter& interp, clinglite::PluginSetupOptions& /*opts*/) {
     // Undo macro poisoning (harmless no-op if not poisoned)
-    clinglite::undoProhPoisoning(interp);
+    clinglite::undoStdMacroPoisoning(interp);
 
     // Include POSIX/Linux headers — hits include guards if already in PCH.
     static const char* headers[] = {

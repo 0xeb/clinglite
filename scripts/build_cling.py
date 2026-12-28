@@ -15,8 +15,8 @@ Usage: python scripts/build_cling.py [options] [--configure-only] [--build-only]
 Auto-detection order for --llvm-src / --cling-src:
   1. CLI flag
   2. LLVM_SRC_DIR / CLING_SRC_DIR environment variable
-  3. external/llvm-project/llvm and external/cling-src (clinglite standalone clone)
-  4. ../llvm-project/llvm and ../cling-src (monorepo sibling layout)
+  3. deps/llvm-project/llvm and deps/cling-src (auto-cloned by this script)
+  4. ../3rd_party/llvm-project/llvm and ../3rd_party/cling-src (sibling layout)
 
 Handles:
   1. System checks (cmake, compiler)
@@ -35,41 +35,49 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Optional
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 BUILD_DIR = ROOT_DIR / "build-cling"
 
 
-def find_llvm_src() -> Path:
-    """Locate LLVM source directory."""
+DEPS_DIR = ROOT_DIR / "deps"
+
+CLING_REPO = "https://github.com/root-project/cling.git"
+LLVM_REPO = "https://github.com/root-project/llvm-project.git"
+LLVM_BRANCH = "cling-latest"
+
+
+def find_llvm_src() -> Optional[Path]:
+    """Locate LLVM source directory; None when nothing is found."""
     env = os.environ.get("LLVM_SRC_DIR")
     if env:
         return Path(env).resolve()
-    # clinglite standalone: external/llvm-project/llvm
-    candidate = ROOT_DIR / "external" / "llvm-project" / "llvm"
+    # Local deps (auto-cloned)
+    candidate = DEPS_DIR / "llvm-project" / "llvm"
     if (candidate / "CMakeLists.txt").exists():
         return candidate
-    # Monorepo sibling: ../llvm-project/llvm
-    candidate = ROOT_DIR.parent / "llvm-project" / "llvm"
+    # Sibling layout: ../3rd_party/llvm-project/llvm
+    candidate = ROOT_DIR.parent / "3rd_party" / "llvm-project" / "llvm"
     if (candidate / "CMakeLists.txt").exists():
         return candidate
-    return Path()
+    return None  # not Path(): "." always exists, so nothing would be cloned
 
 
-def find_cling_src() -> Path:
-    """Locate cling source directory."""
+def find_cling_src() -> Optional[Path]:
+    """Locate cling source directory; None when nothing is found."""
     env = os.environ.get("CLING_SRC_DIR")
     if env:
         return Path(env).resolve()
-    # clinglite standalone: external/cling-src
-    candidate = ROOT_DIR / "external" / "cling-src"
+    # Local deps (auto-cloned)
+    candidate = DEPS_DIR / "cling-src"
     if (candidate / "CMakeLists.txt").exists():
         return candidate
-    # Monorepo sibling: ../cling-src
-    candidate = ROOT_DIR.parent / "cling-src"
+    # Sibling layout: ../3rd_party/cling-src
+    candidate = ROOT_DIR.parent / "3rd_party" / "cling-src"
     if (candidate / "CMakeLists.txt").exists():
         return candidate
-    return Path()
+    return None
 
 
 LLVM_SRC = find_llvm_src()
@@ -78,7 +86,7 @@ CLING_SRC = find_cling_src()
 MIN_CMAKE_VERSION = (3, 20)
 
 
-# ── System checks ────────────────────────────────────────────────────────
+# -- System checks --------------------------------------------------------
 
 
 def check_cmake() -> str:
@@ -118,18 +126,60 @@ def check_compiler() -> None:
         print("WARNING: No C++ compiler found in PATH")
 
 
-def check_submodules() -> None:
-    """Verify source directories are found."""
+def clone_missing_sources() -> None:
+    """Offer to clone missing source repos into deps/."""
+    global LLVM_SRC, CLING_SRC
+    need_cling = CLING_SRC is None
+    need_llvm = LLVM_SRC is None
+    if not need_cling and not need_llvm:
+        return
+
+    print()
+    if need_cling:
+        print(f"  Cling source not found.")
+    if need_llvm:
+        print(f"  LLVM source not found.")
+    print(f"\n  Clone into {DEPS_DIR}? [Y/n] ", end="", flush=True)
+
+    try:
+        answer = input().strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("", "y", "yes"):
+        print("\nAborted. Provide sources via --llvm-src / --cling-src "
+              "or set LLVM_SRC_DIR / CLING_SRC_DIR.")
+        sys.exit(1)
+
+    DEPS_DIR.mkdir(parents=True, exist_ok=True)
+    if need_cling:
+        dst = DEPS_DIR / "cling-src"
+        print(f"\n  Cloning cling-src ...")
+        subprocess.run(
+            ["git", "clone", CLING_REPO, str(dst)],
+            check=True)
+        CLING_SRC = dst
+    if need_llvm:
+        dst = DEPS_DIR / "llvm-project"
+        print(f"\n  Cloning llvm-project (shallow, ~2 GB) ...")
+        subprocess.run(
+            ["git", "clone", "--depth", "1", "-b", LLVM_BRANCH,
+             LLVM_REPO, str(dst)],
+            check=True)
+        LLVM_SRC = dst / "llvm"
+    print()
+
+
+def check_sources() -> None:
+    """Verify source directories are found, offer to clone if missing."""
+    clone_missing_sources()
     ok = True
-    if not LLVM_SRC.exists():
+    if LLVM_SRC is None or not (LLVM_SRC / "CMakeLists.txt").exists():
         print(f"ERROR: LLVM source not found at {LLVM_SRC}")
-        print("  Fix: --llvm-src <path>, or set LLVM_SRC_DIR, "
-              "or: git submodule update --init --recursive")
+        print("  Fix: --llvm-src <path>, or set LLVM_SRC_DIR")
         ok = False
-    if not CLING_SRC.exists():
+    if CLING_SRC is None or not (CLING_SRC / "CMakeLists.txt").exists():
         print(f"ERROR: Cling source not found at {CLING_SRC}")
-        print("  Fix: --cling-src <path>, or set CLING_SRC_DIR, "
-              "or: git submodule update --init --recursive")
+        print("  Fix: --cling-src <path>, or set CLING_SRC_DIR")
         ok = False
     if not ok:
         sys.exit(1)
@@ -147,15 +197,16 @@ def detect_arch() -> str:
     return "X86"
 
 
-# ── Build steps ──────────────────────────────────────────────────────────
+# -- Build steps ----------------------------------------------------------
 
 
 def apply_patches() -> None:
-    """Run apply_patches.py."""
+    """Run apply_patches.py against the resolved CLING_SRC."""
     script = ROOT_DIR / "scripts" / "apply_patches.py"
     if script.exists():
         print("\n=== Applying patches ===\n")
-        subprocess.run([sys.executable, str(script), "--all"], check=True)
+        subprocess.run([sys.executable, str(script),
+                        "--cling-src", str(CLING_SRC), "--all"], check=True)
 
 
 def configure(use_ninja: bool) -> None:
@@ -204,7 +255,7 @@ def build(jobs: int) -> None:
     subprocess.run(cmd, check=True)
 
 
-# ── Main ─────────────────────────────────────────────────────────────────
+# -- Main -----------------------------------------------------------------
 
 
 def main() -> int:
@@ -235,7 +286,7 @@ def main() -> int:
     print("=== System checks ===\n")
     check_cmake()
     check_compiler()
-    check_submodules()
+    check_sources()
 
     if not args.build_only:
         apply_patches()

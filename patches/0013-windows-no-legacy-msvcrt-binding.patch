@@ -1,0 +1,159 @@
+diff --git a/include/cling/Utils/Platform.h b/include/cling/Utils/Platform.h
+index 29bf69fe..0127ce00 100644
+--- a/include/cling/Utils/Platform.h
++++ b/include/cling/Utils/Platform.h
+@@ -86,6 +86,30 @@ namespace platform {
+ 
+ inline namespace windows {
+ 
++  ///\brief Whether \p Addr lies in the legacy system C runtime, msvcrt.dll.
++  ///
++  /// Code compiled against the MSVC/UCRT headers must never bind to msvcrt's
++  /// exports: it has its own stdio state (e.g. printf output buffered there is
++  /// never flushed), heap and errno. msvcrt.dll is in nearly every process
++  /// because system DLLs import it, usually before ucrtbase.dll, so a plain
++  /// first-match search over the loaded modules finds its printf/fflush first.
++  bool IsLegacyCRTAddress(const void* Addr);
++
++  ///\brief Whether \p Addr lies in msvcp_win.dll, the copy of the C++
++  /// standard library private to Windows itself (System32).
++  ///
++  /// It exports the STL's functions and objects (std::cout, ...) under the
++  /// same names as msvcp140.dll, but follows the OS's STL version rather than
++  /// the toolset's, so JIT code should bind to msvcp140.dll when that exports
++  /// the name too.
++  bool IsOSPrivateSTLAddress(const void* Addr);
++
++  ///\brief Search the loaded modules for exactly \p Name, skipping
++  /// msvcrt.dll (see IsLegacyCRTAddress) and msvcp_win.dll (see
++  /// IsOSPrivateSTLAddress). Unlike DLSym, the name is not altered (no '_' /
++  /// '__imp_' stripping).
++  const void* DLSymNoLegacyCRT(const std::string& Name);
++
+   ///\brief Get an error message from the last Windows API
+   ///
+   /// \param [in] Prefix - Prefix the message with this (ex. API call name)
+diff --git a/lib/Interpreter/IncrementalJIT.cpp b/lib/Interpreter/IncrementalJIT.cpp
+index 6371c657..57073255 100644
+--- a/lib/Interpreter/IncrementalJIT.cpp
++++ b/lib/Interpreter/IncrementalJIT.cpp
+@@ -13,6 +13,7 @@
+ #include "IncrementalExecutor.h"
+ 
+ #include "cling/Utils/Output.h"
++#include "cling/Utils/Platform.h"
+ #include "cling/Utils/Utils.h"
+ 
+ #include <clang/Basic/TargetInfo.h>
+@@ -375,6 +376,22 @@ Error RTDynamicLibrarySearchGenerator::tryToGenerate(
+     std::string Tmp((*Name).data() + StripGlobalPrefix,
+                     (*Name).size() - StripGlobalPrefix);
+     if (void* P = Dylib.getAddressOfSymbol(Tmp.c_str())) {
++#ifdef _WIN32
++      // The process search takes the first module exporting the name, which
++      // is often the legacy msvcrt.dll (loaded early by system DLLs). JIT code
++      // uses the UCRT headers: bind to ucrtbase & co., never to msvcrt.
++      if (cling::utils::platform::IsLegacyCRTAddress(P)) {
++        P = const_cast<void*>(cling::utils::platform::DLSymNoLegacyCRT(Tmp));
++        if (!P)
++          continue;
++      } else if (cling::utils::platform::IsOSPrivateSTLAddress(P)) {
++        // Likewise prefer msvcp140.dll & co. to Windows' private STL copy,
++        // which the toolset's headers don't target; keep it if nothing else
++        // exports the name.
++        if (const void* Alt = cling::utils::platform::DLSymNoLegacyCRT(Tmp))
++          P = const_cast<void*>(Alt);
++      }
++#endif
+       NewSymbols[Name] = {orc::ExecutorAddr::fromPtr(P),
+                           JITSymbolFlags::Exported};
+     }
+diff --git a/lib/Utils/PlatformWin.cpp b/lib/Utils/PlatformWin.cpp
+index bec4bf98..25efc4b2 100644
+--- a/lib/Utils/PlatformWin.cpp
++++ b/lib/Utils/PlatformWin.cpp
+@@ -576,6 +576,66 @@ const void *CheckImp(void *addr, bool dllimp) {
+   return (const void *)addr;
+ }
+ 
++static bool IsLegacyCRTModule(HMODULE Mod) {
++  HMODULE Legacy = ::GetModuleHandleW(L"msvcrt.dll");
++  return Legacy && Mod == Legacy;
++}
++
++static bool IsOSPrivateSTLModule(HMODULE Mod) {
++  HMODULE Private = ::GetModuleHandleW(L"msvcp_win.dll");
++  return Private && Mod == Private;
++}
++
++static HMODULE ModuleOfAddress(const void* Addr) {
++  HMODULE Mod = nullptr;
++  if (!::GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
++                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                            reinterpret_cast<LPCWSTR>(Addr), &Mod))
++    return nullptr;
++  return Mod;
++}
++
++inline namespace windows {
++
++bool IsLegacyCRTAddress(const void* Addr) {
++  HMODULE Mod = ModuleOfAddress(Addr);
++  return Mod && IsLegacyCRTModule(Mod);
++}
++
++bool IsOSPrivateSTLAddress(const void* Addr) {
++  HMODULE Mod = ModuleOfAddress(Addr);
++  return Mod && IsOSPrivateSTLModule(Mod);
++}
++
++const void* DLSymNoLegacyCRT(const std::string& Name) {
++ #ifdef _WIN64
++  const DWORD Flags = LIST_MODULES_64BIT;
++ #else
++  const DWORD Flags = LIST_MODULES_32BIT;
++ #endif
++  std::vector<HMODULE> Modules(128);
++  DWORD Bytes = 0;
++  for (;;) {
++    if (!::EnumProcessModulesEx(::GetCurrentProcess(), Modules.data(),
++                                DWORD(Modules.size() * sizeof(HMODULE)),
++                                &Bytes, Flags))
++      return nullptr;
++    if (Bytes <= Modules.size() * sizeof(HMODULE))
++      break;
++    Modules.resize(Bytes / sizeof(HMODULE));
++  }
++  Modules.resize(Bytes / sizeof(HMODULE));
++  for (HMODULE Mod : Modules) {
++    if (IsLegacyCRTModule(Mod) || IsOSPrivateSTLModule(Mod))
++      continue;
++    if (void* Addr = ::GetProcAddress(Mod, Name.c_str()))
++      return Addr;
++  }
++  return nullptr;
++}
++
++} // namespace windows
++
+ const void* DLSym(const std::string& Name, std::string* Err) {
+  #ifdef _WIN64
+   const DWORD Flags = LIST_MODULES_64BIT;
+@@ -612,6 +672,8 @@ const void* DLSym(const std::string& Name, std::string* Err) {
+ 
+     // In reverse so user loaded modules are searched first
+     for (auto It = Modules.begin(), End = Modules.end(); It < End; ++It) {
++      if (IsLegacyCRTModule(*It))
++        continue; // see IsLegacyCRTAddress
+       GetModuleFileName(*It, lpFilename, MAX_PATH);
+       if (!_tcsstr(lpFilename, _T("msvcp_")) &&
+           !_tcsstr(lpFilename, _T("VCRUNTIME"))) {
+@@ -626,6 +688,8 @@ const void* DLSym(const std::string& Name, std::string* Err) {
+       if (::EnumProcessModulesEx(::GetCurrentProcess(), &Modules[0],
+                                Modules.capacity_in_bytes(), &Bytes, Flags) != 0) {
+         for (DWORD i = NumNeeded-1; i > NumFirst; --i) {
++          if (IsLegacyCRTModule(Modules[i]))
++            continue;
+           if (void* Addr = ::GetProcAddress(Modules[i], s.c_str()))
+             return CheckImp(Addr, dllimp);
+         }
