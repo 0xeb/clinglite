@@ -1,6 +1,9 @@
 // msvc_jit_exports.h — Force-export MSVC CRT symbols for Cling's JIT
-// Copyright (c) Elias Bachaalany
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Elias Bachaalany
+// SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+//
+// This file is licensed under the Human-Origin Source License v1.0.
+// See LICENSE.
 //
 // When building an executable with /MT (static CRT), essential CRT symbols
 // are linked into the .exe but NOT exported. Cling's ORC JIT linker uses

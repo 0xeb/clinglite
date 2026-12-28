@@ -35,6 +35,7 @@ int main() {
 - **Multiple interpreters** — run independent sessions from a single process
 - **Output capture** — redirect interpreter output and diagnostics through callbacks
 - **Plugin system** — extend the interpreter with platform-specific headers, libraries, and PCH contributions
+- **Remote execution** — serve an interpreter over HTTP/JSON, or inject one into a running process, and drive it from a dependency-free client or CLI ([remote/](remote/README.md))
 
 ## Plugins
 
@@ -44,9 +45,11 @@ clinglite includes a plugin system for extending the interpreter with platform-s
 |--------|-------------|--------------|
 | **linux** | Preloads POSIX/ELF headers (`dlfcn.h`, `elf.h`, `link.h`, ...) | Linux |
 | **winsdk** | Preloads Windows SDK headers (`windows.h`, `tlhelp32.h`, ...) | Windows |
+| **crt** | Preloads C runtime headers (`cstdio`, `cstdlib`, `cstdint`, ...) | All |
+| **cpp** | Preloads C++ standard library headers (`string`, `vector`, `map`, `thread`, ...) | All |
 | **template** | Skeleton for creating new plugins | — |
 
-Downstream consumers (like [idacpp](https://github.com/0xeb/idacpp)) can register their own plugins using the same CMake helpers. See [plugins/template/](plugins/template/) for a walkthrough.
+Downstream consumers (like [idacpp](https://github.com/allthingsida/idacpp)) can register their own plugins using the same CMake helpers. See [plugins/template/](plugins/template/) for a walkthrough.
 
 ## Design
 
@@ -76,6 +79,7 @@ python scripts/build_clinglite.py             # build clinglite
 | [BUILDING.md](BUILDING.md) | Prerequisites, build scripts, CMake presets, platform support |
 | [API.md](API.md) | Full API reference: Environment, Value, Interpreter, Session, ScriptRunner |
 | [examples/](examples/) | Runnable programs: basic usage, crash recovery, REPL, PCH, value types |
+| [remote/README.md](remote/README.md) | Remote module: server, injectable DLL, client, CLI, protocol, security |
 
 ## Acknowledgments
 
@@ -90,4 +94,11 @@ clinglite is built on [Cling](https://github.com/root-project/cling), created by
 
 ## License
 
-MIT License. Copyright (c) Elias Bachaalany. See [LICENSE](LICENSE).
+Human-Origin Source License v1.0 (source-available) — see [LICENSE](LICENSE) and the per-file
+`SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0` headers. Copyright (c) 2026 Elias
+Bachaalany. (Releases up to v0.0.4 were MIT.)
+
+Not covered: `remote/3rdparty/` bundles [cpp-httplib](https://github.com/yhirose/cpp-httplib) and
+[nlohmann/json](https://github.com/nlohmann/json) under their own MIT licenses (see
+[THIRD_PARTY_NOTICES](remote/3rdparty/THIRD_PARTY_NOTICES)), and `patches/` are modifications of
+[Cling](https://github.com/root-project/cling) under Cling's license.

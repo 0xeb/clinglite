@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Elias Bachaalany
+// SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+//
+// This file is licensed under the Human-Origin Source License v1.0.
+// See LICENSE.
+
 //
 // Demonstrates how to capture Clang diagnostics using Session's evalSnippet
 // and evalExpr error strings, plus the raw setErrorCallback API.

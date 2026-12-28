@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Elias Bachaalany
+// SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+//
+// This file is licensed under the Human-Origin Source License v1.0.
+// See LICENSE.
+
 // Generated from the MSVC toolset's msvcprt.lib: do not edit.
 // Toolset 14.44.35207, _MSVC_STL_UPDATE 202503L; 159 symbols.
 // STL functions that exist only in the static part of msvcprt.lib (and in

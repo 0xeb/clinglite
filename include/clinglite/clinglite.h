@@ -1,6 +1,9 @@
 // clinglite — lightweight Cling wrapper library
-// Copyright (c) Elias Bachaalany
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Elias Bachaalany
+// SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+//
+// This file is licensed under the Human-Origin Source License v1.0.
+// See LICENSE.
 // PIMPL'd C++ API; no LLVM/Cling types in public interface.
 
 #pragma once
@@ -152,7 +155,7 @@ struct Options {
 //
 // Not thread-safe: never use one Interpreter from two threads at the same
 // time. Using it from different threads one at a time is fine when the caller
-// serializes access, for example with one lock.
+// serializes access (as clinglite::remote::Server does with one lock).
 
 class CLINGLITE_API Interpreter {
 public:

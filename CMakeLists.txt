@@ -1,11 +1,14 @@
 # clinglite — lightweight Cling wrapper library
-# Copyright (c) Elias Bachaalany
-# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Elias Bachaalany
+# SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+#
+# This file is licensed under the Human-Origin Source License v1.0.
+# See LICENSE.
 
 # Requires a local Cling/LLVM build tree (from build-cling/, env var, or CMake var).
 
 cmake_minimum_required(VERSION 3.20)
-project(clinglite VERSION 0.0.4 LANGUAGES CXX)
+project(clinglite VERSION 0.0.5 LANGUAGES CXX)
 
 # LLVM/Cling libs are built Release (/MD). Force the same CRT for all build
 # types so Debug builds can link against them without LNK2038 errors.
@@ -17,6 +20,12 @@ endif()
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
+
+# Position-independent code for every clinglite target (core, plugins, remote):
+# the injectable remote server is a shared library that links them, and
+# consumers may link static clinglite into their own shared objects.
+# Directory-scoped: a parent project including clinglite is not affected.
+set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # -- Locate a Cling build directory ------------------------------------------
 # Priority: 1) -DCLING_BUILD_DIR  2) env CLING_BUILD_DIR  3) local build-cling/
@@ -493,6 +502,12 @@ add_subdirectory(plugins)
 if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
   set(CLINGLITE_PLUGIN_PCH_FLAGS      "${CLINGLITE_PLUGIN_PCH_FLAGS}"      PARENT_SCOPE)
   set(CLINGLITE_PLUGIN_PCH_HEADERS    "${CLINGLITE_PLUGIN_PCH_HEADERS}"    PARENT_SCOPE)
+endif()
+
+# -- Remote client/server (optional) ----------------------------------------
+option(CLINGLITE_BUILD_REMOTE "Build remote HTTP client/server" ON)
+if(CLINGLITE_BUILD_REMOTE)
+  add_subdirectory(remote)
 endif()
 
 # -- Examples ---------------------------------------------------------------

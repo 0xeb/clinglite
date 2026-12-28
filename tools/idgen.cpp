@@ -1,6 +1,9 @@
 // clinglite_idgen — enumerate declarations and library exports
-// Copyright (c) Elias Bachaalany
-// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Elias Bachaalany
+// SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+//
+// This file is licensed under the Human-Origin Source License v1.0.
+// See LICENSE.
 //
 // Usage: clinglite_idgen [options] -o output.txt header1.h header2.h ...
 //   -I <path>         Add include path

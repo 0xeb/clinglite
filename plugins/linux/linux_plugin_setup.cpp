@@ -1,3 +1,9 @@
+// Copyright (c) 2026 Elias Bachaalany
+// SPDX-License-Identifier: LicenseRef-Human-Origin-Source-1.0
+//
+// This file is licensed under the Human-Origin Source License v1.0.
+// See LICENSE.
+
 // linux_plugin_setup.cpp — Linux/POSIX extension plugin setup.
 //
 // Preloads POSIX/Linux system headers so users can reference ELF structures,
