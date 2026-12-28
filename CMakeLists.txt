@@ -8,7 +8,7 @@
 # Requires a local Cling/LLVM build tree (from build-cling/, env var, or CMake var).
 
 cmake_minimum_required(VERSION 3.20)
-project(clinglite VERSION 0.0.5 LANGUAGES CXX)
+project(clinglite VERSION 0.0.6 LANGUAGES CXX)
 
 # LLVM/Cling libs are built Release (/MD). Force the same CRT for all build
 # types so Debug builds can link against them without LNK2038 errors.
@@ -116,9 +116,10 @@ foreach(_dir CLING_SRC_DIR LLVM_SRC_DIR CLANG_SRC_DIR)
   endif()
 endforeach()
 
-# -- Auto-apply required patches to cling-src ------------------------------
-# Runs apply_patches.py at configure time. Safe to run multiple times —
-# already-applied patches are silently skipped. Fails loudly on errors.
+# -- Auto-apply required patches to cling-src and llvm-project ---------------
+# Runs apply_patches.py at configure time (patches/ -> cling-src,
+# patches/llvm/ -> llvm-project). Safe to run multiple times — already-applied
+# patches are silently skipped. Fails loudly on errors.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(NOT Python3_EXECUTABLE)
   find_program(Python3_EXECUTABLE NAMES python3 python)
@@ -128,7 +129,7 @@ if(Python3_EXECUTABLE)
   if(EXISTS "${_patch_script}")
     execute_process(
       COMMAND ${Python3_EXECUTABLE} "${_patch_script}"
-        --cling-src "${CLING_SRC_DIR}" --all
+        --cling-src "${CLING_SRC_DIR}" --llvm-src "${LLVM_SRC_DIR}" --all
       RESULT_VARIABLE _patch_result
       OUTPUT_VARIABLE _patch_output
       ERROR_VARIABLE _patch_output)
@@ -136,6 +137,11 @@ if(Python3_EXECUTABLE)
       message(FATAL_ERROR "Patch application failed:\n${_patch_output}")
     else()
       message(STATUS "Cling patches: ${_patch_output}")
+      # An LLVM patch was just applied to sources an existing Cling build was
+      # compiled from: that build is stale until the changed library is rebuilt.
+      if(_patch_output MATCHES "REBUILD CLING: [^\n]*")
+        message(WARNING "${CMAKE_MATCH_0}\nCling build: ${CLING_BUILD_DIR}")
+      endif()
     endif()
   endif()
 endif()

@@ -18,7 +18,7 @@ cd clinglite
 
 # 2. Build Cling/LLVM (one-time, ~30-90 min)
 #    Auto-clones cling-src and llvm-project into deps/ if not found.
-#    Patches are applied automatically during CMake configure.
+#    Applies clinglite's patches (see Patches below) before configuring.
 python scripts/build_cling.py -j $(nproc)   # Linux / macOS
 python scripts/build_cling.py               # Windows (auto-detects VS)
 
@@ -39,6 +39,27 @@ python scripts/build_clinglite.py
 > # Or via CLI flags:
 > python scripts/build_cling.py --llvm-src /path/to/llvm-project/llvm --cling-src /path/to/cling-src
 > ```
+
+## Patches
+
+clinglite needs a few changes to its dependencies, kept as patch files and applied by
+`scripts/apply_patches.py`:
+
+- `patches/*.patch` apply to **cling-src**, e.g. code completion inside namespaces and classes,
+  redirectable output, and Windows C runtime binding.
+- `patches/llvm/*.patch` apply to **llvm-project**. Currently one, to Clang's parser: a compound
+  statement stops at the end of REPL input, so a snippet with an unbalanced `(` fails with an
+  error instead of hanging the parser forever.
+
+Both sets are applied automatically, so a from-source build is always patched:
+`scripts/build_cling.py` applies them before configuring the Cling/LLVM build, and configuring
+clinglite applies them again to the source trees it uses (`CLING_SRC_DIR`, `LLVM_SRC_DIR`).
+Re-running is safe: patches already applied are skipped. A patch that does not apply fails the
+build with a CONFLICT message.
+
+If a clinglite update brings a new LLVM patch and you already have a Cling build, configure prints
+`REBUILD CLING: ... (clangParse changed)`. Rebuild that library before building clinglite, e.g.
+`cmake --build build-cling --target clangParse` (or re-run `scripts/build_cling.py --build-only`).
 
 ## Build scripts
 

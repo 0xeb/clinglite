@@ -1,0 +1,32 @@
+clang: stop a compound statement at the end of REPL input
+
+In incremental mode (Cling, clang-repl) the input ends with
+tok::annot_repl_input_end, not tok::eof. ParseCompoundStatementBody's
+statement loop only stopped at '}' and eof. When error recovery carries an
+unbalanced '(' past the closing braces of the wrapper Cling puts statements
+in, e.g. `{ printf( }`, `if (x`, or a string literal with a real newline
+that swallows the ')', the loop reaches annot_repl_input_end. Each pass
+fails with "expected expression" without consuming the token (SkipUntil
+deliberately stops before it), so it spun forever on one core; once the
+error limit was reached the diagnostics went quiet as well.
+
+Stop there too: the code after the loop reports "expected '}'" and the
+input fails cleanly.
+
+Upstream: llvm/llvm-project main has the same loop condition (checked
+2026-12-28), so clang-repl is affected as well; not reported yet.
+Base: root-project/llvm-project cling-latest 59edb99 (LLVM 22).
+
+diff --git a/clang/lib/Parse/ParseStmt.cpp b/clang/lib/Parse/ParseStmt.cpp
+index 260f8126360d..9a88a2e253e6 100644
+--- a/clang/lib/Parse/ParseStmt.cpp
++++ b/clang/lib/Parse/ParseStmt.cpp
+@@ -1151,7 +1151,7 @@ StmtResult Parser::ParseCompoundStatementBody(bool isStmtExpr) {
+ 
+   bool LastIsError = false;
+   while (!tryParseMisplacedModuleImport() && Tok.isNot(tok::r_brace) &&
+-         Tok.isNot(tok::eof)) {
++         Tok.isNot(tok::eof) && Tok.isNot(tok::annot_repl_input_end)) {
+     if (Tok.is(tok::annot_pragma_unused)) {
+       HandlePragmaUnused();
+       continue;

@@ -100,5 +100,7 @@ Bachaalany. (Releases up to v0.0.4 were MIT.)
 
 Not covered: `remote/3rdparty/` bundles [cpp-httplib](https://github.com/yhirose/cpp-httplib) and
 [nlohmann/json](https://github.com/nlohmann/json) under their own MIT licenses (see
-[THIRD_PARTY_NOTICES](remote/3rdparty/THIRD_PARTY_NOTICES)), and `patches/` are modifications of
-[Cling](https://github.com/root-project/cling) under Cling's license.
+[THIRD_PARTY_NOTICES](remote/3rdparty/THIRD_PARTY_NOTICES)), `patches/` are modifications of
+[Cling](https://github.com/root-project/cling) under Cling's license, and `patches/llvm/` are
+modifications of [LLVM](https://github.com/llvm/llvm-project) under LLVM's license (Apache-2.0 WITH
+LLVM-exception). See [BUILDING.md](BUILDING.md#patches) for what they do.

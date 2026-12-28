@@ -204,12 +204,15 @@ def detect_arch() -> str:
 
 
 def apply_patches() -> None:
-    """Run apply_patches.py against the resolved CLING_SRC."""
+    """Run apply_patches.py against the resolved CLING_SRC and LLVM_SRC (the
+    Cling patches in patches/, the LLVM ones in patches/llvm/), before
+    configure: a fresh clone is always built patched."""
     script = ROOT_DIR / "scripts" / "apply_patches.py"
     if script.exists():
         print("\n=== Applying patches ===\n")
         subprocess.run([sys.executable, str(script),
-                        "--cling-src", str(CLING_SRC), "--all"], check=True)
+                        "--cling-src", str(CLING_SRC),
+                        "--llvm-src", str(LLVM_SRC), "--all"], check=True)
 
 
 def configure(use_ninja: bool) -> None:
